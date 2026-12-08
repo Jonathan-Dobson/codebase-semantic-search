@@ -12,7 +12,7 @@
  *   current            everything else
  *
  * A status line is a line in the first `headerLines` lines that starts
- * (after an optional `>` and list marker) with bold `**Status…**` or
+ * (after an optional `>`; never a list item) with bold `**Status…**` or
  * `**Superseded…**`, or a heading that starts with "Superseded". Its
  * paragraph (up to a blank line, at most 6 lines) is read for the keywords,
  * the first ISO date and the first link, which names the replacement. An
@@ -51,10 +51,11 @@ export const DEFAULT_STATUS_RULES: StatusRules = {
 
 const CURRENT: FileStatus = { status: 'current' };
 const MARKDOWN = /\.(md|mdx|markdown)$/i;
-// An optional warning sign or other symbol may sit before the bold or after the #s.
-const SYMBOL = '(?:[^\\w\\s*#>|[]+\\s*)?';
+// An optional warning sign or other symbol may sit before the bold or after the #s
+// (not - or +: a list item is never a status line).
+const SYMBOL = '(?:[^\\w\\s*#>|[+\\-]+\\s*)?';
 const STATUS_START = new RegExp(
-  `^\\s*(?:>\\s*)*(?:[-*]\\s+)?${SYMBOL}(?:\\*\\*\\s*${SYMBOL}(?:status\\b|superseded\\b)|#{1,6}\\s*${SYMBOL}superseded\\b)`,
+  `^\\s*(?:>\\s*)*${SYMBOL}(?:\\*\\*\\s*${SYMBOL}(?:status\\b|superseded\\b)|#{1,6}\\s*${SYMBOL}superseded\\b)`,
   'iu',
 );
 const SUPERSEDED_WORDS = /\b(superseded|replaced by|obsolete)\b/i;

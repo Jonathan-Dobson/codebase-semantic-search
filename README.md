@@ -654,14 +654,17 @@ file in the working tree. The first rule that matches wins:
 1. **archived**: the file is under a `statusRules.archivePaths` folder;
 2. **superseded** / **partly-superseded**: a Markdown file has a status line in
    its first `headerLines` lines (default 20): a line starting, after an optional
-   `>` or list marker, with bold `**Status…**` or `**Superseded…**`, or a heading
-   starting "Superseded", whose paragraph says *superseded*, *replaced by* or
-   *obsolete* (*partly superseded* gives the partial status);
+   `>` (never a list item), with bold `**Status…**` or `**Superseded…**`, or a heading
+   starting "Superseded", whose first sentence says *superseded*, *replaced by* or
+   *obsolete* (*partly superseded* gives the partial status). The paragraph ends at
+   a blank line or a list item: a list under a status line describes parts;
 3. **current**: everything else. Age and dates in file names are never used.
 
-The first link in the status paragraph names the replacement (`supersededBy`,
-as a workspace path, or `#N` for an issue); the first ISO date is
-`statusDate`. An archived file without a link of its own takes its replacement
+The replacement (`supersededBy`, a workspace path or `#N`) is the link right
+after "superseded by" / "replaced by", else a link after "current" ("Current
+state: [x](y)"), else the first link to a document in the first two sentences,
+else an issue number in the first sentence; a link to code is evidence, not a
+replacement. The first ISO date in the paragraph is `statusDate`. An archived file without a link of its own takes its replacement
 from an `indexFiles` line that links it and says "superseded by [x](y)".
 Markdown output shows a label above the hit, such as
 `[SUPERSEDED by docs/etl/ETL_LANDSCAPE.md, 2026-11-17]` or

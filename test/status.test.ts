@@ -64,6 +64,8 @@ test('the word superseded in body text, a list item or a table is not a status l
   assert.equal(statusFromText('These plans are superseded.\n', 'a.md', H), undefined);
   assert.equal(statusFromText('> - **Item 1, email dispatch: superseded.** Now sent by the API.\n', 'a.md', H), undefined);
   assert.equal(statusFromText('| id | supersedes / superseded-by |\n', 'a.md', H), undefined);
+  // A rule about superseded feed files, not a status line (ultravisit-etl gotchas.md).
+  assert.equal(statusFromText('- **Superseded files go in `_superseded/`** (#926). Each phase imports every file.\n', 'a.md', H), undefined);
 });
 
 test('a list under a status line describes parts, not the file', () => {
