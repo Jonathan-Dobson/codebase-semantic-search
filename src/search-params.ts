@@ -17,6 +17,8 @@ export const SEARCH_FIELDS = [
   'include',
   'format',
   'ignore',
+  'scope',
+  'status',
 ] as const;
 
 /** Likely guesses, mapped to the field the caller probably meant. */

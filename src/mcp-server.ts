@@ -19,19 +19,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { embedQuery } from './embedder.js';
-import { ensureCollection, searchChunks, getCollectionStats } from './milvus.js';
+import { ensureCollection, getCollectionStats } from './milvus.js';
 import { CONFIG } from './config.js';
-import { putClip, getClip, clipStoreSize } from './clip-store.js';
+import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice } from './read-clip.js';
-import { renderSearchMarkdown, type MarkdownHit } from './render-search.js';
 import { version } from './version.js';
-import { resolveIgnore, describeIgnore, MAX_IGNORE_PATTERNS, MAX_IGNORE_PATTERN_LENGTH } from './ignore.js';
-
-// Default relative quality threshold. Mirrors the HTTP server constant;
-// single source of truth could be moved to a shared module if more
-// callers need it.
-const DEFAULT_MIN_SCORE_DIFF = 0.1;
+import { MAX_IGNORE_PATTERNS, MAX_IGNORE_PATTERN_LENGTH } from './ignore.js';
+import { runSearch, presentSearch, SCOPES, STATUS_FILTERS } from './search-run.js';
 
 /**
  * One MCP server with every tool registered. A server serves one client, so
@@ -107,6 +101,18 @@ export function createMcpServer(): McpServer {
         .describe(
           'Path patterns to leave out, relative to the project root: "docs/" (a folder), "*.md" (wildcard; * matches anything, / included), "server/src/__tests__/". Not given = the project default (searchIgnore in .codesearchrc.json, shown in the response). Pass [] to search everything, including what the project ignores by default.',
         ),
+      scope: z
+        .enum(SCOPES)
+        .optional()
+        .describe(
+          'What to search: "code", "docs" or "both". "both" returns two separately ranked sections, code (up to top_k) and docs (up to 10), so docs never crowd out code. Not given = the project default (defaultScope in .codesearchrc.json). Cannot be combined with ignore.',
+        ),
+      status: z
+        .enum(STATUS_FILTERS)
+        .optional()
+        .describe(
+          'Outdated material (archived, superseded or partly superseded files) is labelled on every hit and ranked a little lower, never hidden. "any" (default) keeps it; "current" leaves it out. Ask with "any" when you want to know how something used to work.',
+        ),
       format: z
         .enum(['markdown', 'json'])
         .optional()
@@ -126,6 +132,8 @@ export function createMcpServer(): McpServer {
       include,
       format,
       ignore,
+      scope,
+      status,
     }) => {
       try {
         const userProvidedMinScore = min_score !== undefined;
@@ -144,127 +152,30 @@ export function createMcpServer(): McpServer {
         }
 
         const topK = top_k ?? 100;
-        // Not given = the project default (searchIgnore); [] = search everything.
-        const ignored = resolveIgnore(ignore, CONFIG.searchIgnore);
-        const queryEmbedding = await embedQuery(query);
-        const rawResults = await searchChunks(queryEmbedding, topK, {
+        const out = await runSearch({
+          query,
+          topK,
           module,
           language,
           chunkType: chunk_type,
-          ignore: ignored.patterns,
+          minScore: min_score,
+          minScoreDiff: min_score_diff,
+          ignore,
+          scope,
+          status,
         });
-
-        // Apply quality filter (if any) before registering clips, so the
-        // clip store doesn't accumulate entries the caller never saw. The
-        // server-side default (DEFAULT_MIN_SCORE_DIFF) kicks in when the
-        // caller doesn't provide either filter.
-        let filtered = rawResults;
-        let appliedThreshold: number | undefined;
-        let maxScore: number | undefined;
-        const effectiveMinScoreDiff = userProvidedMinScoreDiff
-          ? min_score_diff
-          : DEFAULT_MIN_SCORE_DIFF;
-        if (!userProvidedMinScore && rawResults.length > 0) {
-          maxScore = rawResults.reduce((m, r) => Math.max(m, r.score), 0);
-          const threshold = Math.max(0, maxScore - effectiveMinScoreDiff);
-          appliedThreshold = threshold;
-          filtered = rawResults.filter((r) => r.score >= threshold);
-        } else if (userProvidedMinScore) {
-          appliedThreshold = min_score;
-          filtered = rawResults.filter((r) => r.score >= min_score);
-        }
-
-        const includedFields = new Set(include ?? []);
-
-        // Register each surviving hit in the in-memory clip store so callers
-        // can fetch the full text by short numeric id via codebase_clip.
-        // Dedup is keyed on (filePath, startLine, endLine).
-        const hitsWithIds = filtered.map((r) => ({
-          id: putClip(r.filePath, r.startLine, r.endLine),
-          filePath: r.filePath,
-          symbolName: r.symbolName,
-          chunkType: r.chunkType,
-          module: r.module,
-          language: r.language,
-          startLine: r.startLine,
-          endLine: r.endLine,
-          score: r.score,
-          content: r.content,
-        }));
-
-        if (format === 'markdown') {
-          const mdHits: MarkdownHit[] = hitsWithIds.map((h) => ({
-            id: h.id,
-            filePath: h.filePath,
-            symbolName: h.symbolName,
-            score: Number(h.score.toFixed(4)),
-            startLine: h.startLine,
-            endLine: h.endLine,
-            content: h.content,
-            language: h.language,
-            chunkType: includedFields.has('chunkType') ? h.chunkType : undefined,
-            module: includedFields.has('module') ? h.module : undefined,
-          }));
-          const includedArr =
-            includedFields.size > 0 ? Array.from(includedFields) : undefined;
-          const markdown = renderSearchMarkdown({
-            query,
-            count: mdHits.length,
-            topK,
-            minScore: userProvidedMinScore ? min_score : undefined,
-            minScoreDiff: !userProvidedMinScore ? effectiveMinScoreDiff : min_score_diff,
-            includedFields: includedArr,
-            ignored: describeIgnore(ignored),
-            clipStoreSize: clipStoreSize(),
-            hits: mdHits,
-          });
-          return {
-            content: [{ type: 'text' as const, text: markdown }],
-          };
-        }
-
-        // JSON renderer: lean default with opt-in include for metadata.
-        const payload: Record<string, unknown> = {
+        const shown = presentSearch(out, {
           query,
-          count: filtered.length,
           topK,
-          filters: { module, language, chunkType: chunk_type },
-          ...(ignored.patterns.length > 0 ? { ignored: ignored.patterns, ignoreSource: ignored.source } : {}),
+          format: format === 'json' ? 'json' : 'markdown',
+          include: new Set(include ?? []),
           clipStoreSize: clipStoreSize(),
-          results: hitsWithIds.map((h) => {
-            const out: Record<string, unknown> = {
-              id: h.id,
-              filePath: h.filePath,
-              symbolName: h.symbolName || null,
-              score: Number(h.score.toFixed(4)),
-              startLine: h.startLine,
-              endLine: h.endLine,
-              content: h.content,
-            };
-            if (includedFields.has('chunkType')) out.chunkType = h.chunkType;
-            if (includedFields.has('module')) out.module = h.module;
-            if (includedFields.has('language')) out.language = h.language;
-            return out;
-          }),
-        };
-        if (userProvidedMinScore) {
-          payload.minScore = min_score;
-          payload.candidatesBeforeFilter = rawResults.length;
-        } else {
-          payload.minScoreDiff = effectiveMinScoreDiff;
-          payload.appliedThreshold = appliedThreshold;
-          payload.maxScore = maxScore;
-          payload.candidatesBeforeFilter = rawResults.length;
-        }
-        if (includedFields.size > 0) {
-          payload.includedFields = Array.from(includedFields);
-        }
-
+        });
         return {
           content: [
             {
               type: 'text' as const,
-              text: JSON.stringify(payload, null, 2),
+              text: 'markdown' in shown ? shown.markdown : JSON.stringify(shown.json, null, 2),
             },
           ],
         };
