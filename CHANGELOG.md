@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 - **`scope` search parameter (`code` | `docs` | `both`), on HTTP and MCP.** `both` returns
   two separately ranked sections, code (up to `top_k`) and docs (up to 10), so docs can be
