@@ -619,6 +619,70 @@ markdown summary line reads, for example,
 `ignored: docs/, wiki/ (project default; pass ignore: [] to include)`. That way a
 caller can't miss results without knowing it.
 
+#### `scope`: code, docs or both
+
+`scope` splits the index into **docs** (the paths in `docsPaths`, or
+`searchIgnore` when `docsPaths` is empty) and **code** (everything else):
+
+| `scope` | What comes back |
+|---|---|
+| `code` | code only |
+| `docs` | docs only, up to `top_k` |
+| `both` | two separately ranked sections: code (up to `top_k`) and docs (up to 10) |
+
+`both` is the answer to "docs crowd out code" that doesn't hide the docs: each
+section is ranked on its own, so a long changelog can't push code out, and the
+doc that answers the question still shows. Each section gets its own score
+filter. JSON hits carry `section`; the response carries `scope`, `scopeSource`,
+`docsPaths` and per-section counts. The markdown output has a `## Code (n)` and a
+`## Docs (n)` heading.
+
+`scope` and `ignore` together return HTTP 400. A request with neither uses the
+project's `defaultScope` when it sets one, and otherwise behaves as before
+`scope` existed (`searchIgnore`):
+
+```json
+{ "docsPaths": ["docs/", "CONTEXT.md"], "defaultScope": "both" }
+```
+
+#### Status labels: outdated material is labelled, not hidden
+
+Each hit carries `status`: `current`, `archived`, `superseded` or
+`partly-superseded`, worked out when the search answers (no reindex) from the
+file in the working tree. The first rule that matches wins:
+
+1. **archived**: the file is under a `statusRules.archivePaths` folder;
+2. **superseded** / **partly-superseded**: a Markdown file has a status line in
+   its first `headerLines` lines (default 20): a line starting, after an optional
+   `>` or list marker, with bold `**Status…**` or `**Superseded…**`, or a heading
+   starting "Superseded", whose paragraph says *superseded*, *replaced by* or
+   *obsolete* (*partly superseded* gives the partial status);
+3. **current**: everything else. Age and dates in file names are never used.
+
+The first link in the status paragraph names the replacement (`supersededBy`,
+as a workspace path, or `#N` for an issue); the first ISO date is
+`statusDate`. An archived file without a link of its own takes its replacement
+from an `indexFiles` line that links it and says "superseded by [x](y)".
+Markdown output shows a label above the hit, such as
+`[SUPERSEDED by docs/etl/ETL_LANDSCAPE.md, 2026-11-17]` or
+`[ARCHIVED, superseded by docs/DATA_DICTIONARY.csv]`.
+
+Outdated hits are ranked by `score × penalty` (default 0.9; JSON `rankScore`)
+but filtered by the raw `score`, so the penalty reorders and never hides. Pass
+`status: "current"` to leave them out; the default, `"any"`, keeps them, which is
+what "how did this used to work" needs.
+
+```json
+{
+  "statusRules": {
+    "archivePaths": ["docs/archive/"],
+    "indexFiles": ["docs/README.md"],
+    "headerLines": 20,
+    "penalty": 0.9
+  }
+}
+```
+
 #### `min_score` semantics
 
 Quality filter applied **after** the vector search. The engine asks Milvus

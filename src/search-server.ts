@@ -1,17 +1,10 @@
 import express, { type Express, type Request, type Response } from 'express';
-import { embedQuery } from './embedder.js';
-import {
-  ensureCollection,
-  searchChunks,
-  getCollectionStats,
-  type SearchFilters,
-  type SearchResult,
-} from './milvus.js';
+import { ensureCollection, getCollectionStats } from './milvus.js';
 import { CONFIG } from './config.js';
-import { putClip, getClip, clipStoreSize } from './clip-store.js';
+import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice, READ_MAX_RANGE, READ_MAX_FILE_SIZE } from './read-clip.js';
-import { renderSearchMarkdown, type MarkdownHit } from './render-search.js';
-import { parseIgnore, resolveIgnore, describeIgnore } from './ignore.js';
+import { parseIgnore } from './ignore.js';
+import { runSearch, presentSearch, parseScope, parseStatusFilter, ScopeError } from './search-run.js';
 import { unknownFieldsError } from './search-params.js';
 
 // Cap on batch ids per /clips request. Keeps response payloads bounded
@@ -114,6 +107,8 @@ export function createApp(): Express {
         include,
         format,
         ignore,
+        scope,
+        status,
       } = req.body;
 
       if (!query || typeof query !== 'string') {
@@ -150,7 +145,17 @@ export function createApp(): Express {
         res.status(400).json({ success: false, error: ignoreResult.error });
         return;
       }
-      const ignored = resolveIgnore(ignoreResult.patterns, CONFIG.searchIgnore);
+
+      const scopeResult = parseScope(scope);
+      if (!scopeResult.ok) {
+        res.status(400).json({ success: false, error: scopeResult.error });
+        return;
+      }
+      const statusResult = parseStatusFilter(status);
+      if (!statusResult.ok) {
+        res.status(400).json({ success: false, error: statusResult.error });
+        return;
+      }
 
       // Optional absolute threshold (min_score): drop hits below the
       // floor. Mutually exclusive with min_score_diff is checked below.
@@ -190,7 +195,6 @@ export function createApp(): Express {
       }
 
       let minScoreDiff = DEFAULT_MIN_SCORE_DIFF;
-      let minScoreDiffApplied = !userProvidedMinScore; // default unless caller set min_score
       if (userProvidedMinScoreDiff) {
         const parsed = Number(min_score_diff);
         if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
@@ -201,132 +205,43 @@ export function createApp(): Express {
           return;
         }
         minScoreDiff = parsed;
-        // Caller explicitly set min_score_diff, which also overrides the
-        // default — even if they also set min_score (already 400'd above),
-        // but here we're in the path where only one is set.
-        minScoreDiffApplied = true;
       }
 
-      const filters: SearchFilters = {};
-      if (module) filters.module = String(module);
-      if (language) filters.language = String(language);
-      if (chunk_type) filters.chunkType = String(chunk_type);
-      if (ignored.patterns.length) filters.ignore = ignored.patterns;
-
-      const queryEmbedding = await embedQuery(query);
-      const rawResults = await searchChunks(queryEmbedding, topK, filters);
-
-      // Apply quality filter (if any) before registering clips, so the
-      // clip store doesn't accumulate entries the caller never saw.
-      let filtered = rawResults;
-      let appliedThreshold: number | undefined;
-      let maxScore: number | undefined;
-      if (minScoreDiffApplied && rawResults.length > 0) {
-        maxScore = rawResults.reduce((m, r) => Math.max(m, r.score), 0);
-        // Clamp the threshold at 0 so a degenerate maxScore=0 doesn't
-        // produce a negative cutoff.
-        const threshold = Math.max(0, maxScore - minScoreDiff);
-        appliedThreshold = threshold;
-        filtered = rawResults.filter((r) => r.score >= threshold);
-      } else if (minScoreApplied) {
-        appliedThreshold = minScore;
-        filtered = rawResults.filter((r) => r.score >= minScore);
-      }
-
-      // Register a clip id for every surviving hit (needed by both formats).
-      const hitsWithIds = filtered.map((r: SearchResult) => ({
-        id: putClip(r.filePath, r.startLine, r.endLine),
-        filePath: r.filePath,
-        symbolName: r.symbolName,
-        chunkType: r.chunkType,
-        module: r.module,
-        language: r.language,
-        startLine: r.startLine,
-        endLine: r.endLine,
-        score: r.score,
-        content: r.content,
-      }));
-
-      if (responseFormat === 'markdown') {
-        // Markdown renderer always has access to the chunker's language
-        // (drives the code fence hint), even though `include` controls
-        // whether `language` shows up in the JSON caption.
-        const mdHits: MarkdownHit[] = hitsWithIds.map((h) => ({
-          id: h.id,
-          filePath: h.filePath,
-          symbolName: h.symbolName,
-          score: Number(h.score.toFixed(4)),
-          startLine: h.startLine,
-          endLine: h.endLine,
-          content: h.content,
-          language: h.language,
-          chunkType: includedFields.has('chunkType') ? h.chunkType : undefined,
-          module: includedFields.has('module') ? h.module : undefined,
-        }));
-        const includedArr =
-          includedFields.size > 0 ? Array.from(includedFields) : undefined;
-        const markdown = renderSearchMarkdown({
+      let out;
+      try {
+        out = await runSearch({
           query,
-          count: mdHits.length,
           topK,
+          module: module ? String(module) : undefined,
+          language: language ? String(language) : undefined,
+          chunkType: chunk_type ? String(chunk_type) : undefined,
           minScore: minScoreApplied ? minScore : undefined,
-          minScoreDiff: minScoreDiffApplied ? minScoreDiff : undefined,
-          includedFields: includedArr as IncludeField[] | undefined,
-          ignored: describeIgnore(ignored),
-          clipStoreSize: clipStoreSize(),
-          hits: mdHits,
+          minScoreDiff: userProvidedMinScoreDiff ? minScoreDiff : undefined,
+          ignore: ignoreResult.patterns,
+          scope: scopeResult.scope,
+          status: statusResult.status,
         });
+      } catch (err) {
+        if (err instanceof ScopeError) {
+          res.status(400).json({ success: false, error: err.message });
+          return;
+        }
+        throw err;
+      }
+
+      const shown = presentSearch(out, {
+        query,
+        topK,
+        format: responseFormat,
+        include: includedFields,
+        clipStoreSize: clipStoreSize(),
+      });
+      if ('markdown' in shown) {
         res.set('Content-Type', 'text/markdown; charset=utf-8');
-        res.send(markdown);
+        res.send(shown.markdown);
         return;
       }
-
-      // JSON renderer: lean default with opt-in include for metadata.
-      const resultsWithIds = hitsWithIds.map((h) => {
-        const out: Record<string, unknown> = {
-          id: h.id,
-          filePath: h.filePath,
-          symbolName: h.symbolName || null,
-          score: Number(h.score.toFixed(4)),
-          startLine: h.startLine,
-          endLine: h.endLine,
-          content: h.content,
-        };
-        if (includedFields.has('chunkType')) out.chunkType = h.chunkType;
-        if (includedFields.has('module')) out.module = h.module;
-        if (includedFields.has('language')) out.language = h.language;
-        return out;
-      });
-
-      const data: Record<string, unknown> = {
-        query,
-        results: resultsWithIds,
-        count: resultsWithIds.length,
-        topK,
-        clipStoreSize: clipStoreSize(),
-      };
-      if (minScoreApplied) {
-        data.minScore = minScore;
-        data.candidatesBeforeFilter = rawResults.length;
-      }
-      if (minScoreDiffApplied) {
-        data.minScoreDiff = minScoreDiff;
-        data.appliedThreshold = appliedThreshold;
-        data.maxScore = maxScore;
-        data.candidatesBeforeFilter = rawResults.length;
-      }
-      if (includedFields.size > 0) {
-        data.includedFields = Array.from(includedFields);
-      }
-      if (ignored.patterns.length > 0) {
-        data.ignored = ignored.patterns;
-        data.ignoreSource = ignored.source;
-      }
-
-      res.json({
-        success: true,
-        data,
-      });
+      res.json({ success: true, data: shown.json });
     } catch (err: any) {
       console.error('Search error:', err);
       res.status(500).json({ success: false, error: err.message });

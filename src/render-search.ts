@@ -25,6 +25,12 @@ export interface MarkdownHit {
   language?: string;
   chunkType?: string;
   module?: string;
+  /** Section heading this hit belongs under (scoped searches). */
+  section?: string;
+  /** statusLabel() for an outdated hit, shown above it. */
+  label?: string;
+  /** Ordering score when the status penalty changed it. */
+  rankScore?: number;
 }
 
 export interface MarkdownArgs {
@@ -36,6 +42,10 @@ export interface MarkdownArgs {
   includedFields?: string[];
   /** describeIgnore()'s line, when patterns were ignored. */
   ignored?: string;
+  /** e.g. "scope: both (project default)". */
+  scope?: string;
+  /** e.g. "status: current". */
+  statusFilter?: string;
   clipStoreSize: number;
   hits: MarkdownHit[];
 }
@@ -54,6 +64,8 @@ export function renderSearchMarkdown(args: MarkdownArgs): string {
     summary.push(`included: ${args.includedFields.join(', ')}`);
   }
   if (args.ignored) summary.push(args.ignored);
+  if (args.scope) summary.push(args.scope);
+  if (args.statusFilter) summary.push(args.statusFilter);
   summary.push(`clip store: ${args.clipStoreSize}`);
   out.push(summary.join(' • '));
   out.push('');
@@ -62,10 +74,23 @@ export function renderSearchMarkdown(args: MarkdownArgs): string {
     return out.join('\n');
   }
 
+  const sectionCounts = new Map<string, number>();
+  for (const h of args.hits) if (h.section) sectionCounts.set(h.section, (sectionCounts.get(h.section) ?? 0) + 1);
+  let section: string | undefined;
   for (let i = 0; i < args.hits.length; i++) {
     const h = args.hits[i];
+    if (h.section && h.section !== section) {
+      section = h.section;
+      const title = section.charAt(0).toUpperCase() + section.slice(1);
+      out.push(`## ${title} (${sectionCounts.get(section)})`);
+      out.push('');
+    }
     out.push('---');
     out.push('');
+    if (h.label) {
+      out.push(h.label);
+      out.push('');
+    }
 
     // Sanitize the language hint for the code fence — only alphanumerics,
     // `+`, `#`, `-` are recognized by GitHub-flavored markdown. Anything
@@ -83,6 +108,7 @@ export function renderSearchMarkdown(args: MarkdownArgs): string {
     cap.push(`${h.filePath}:${h.startLine}-${h.endLine}`);
     if (h.symbolName) cap.push(h.symbolName);
     cap.push(`score: ${h.score}`);
+    if (h.rankScore !== undefined && h.rankScore !== h.score) cap.push(`rank score: ${h.rankScore}`);
     if (h.chunkType) cap.push(`chunkType: ${h.chunkType}`);
     if (h.module) cap.push(`module: ${h.module}`);
     cap.push(`id: ${h.id}`);

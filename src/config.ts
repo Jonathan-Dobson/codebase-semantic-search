@@ -70,6 +70,18 @@ const DEFAULTS = {
    * (see ignore.ts). Empty: search everything.
    */
   searchIgnore: [] as string[],
+  /**
+   * Paths that count as docs for the `scope` search parameter. Empty: use
+   * searchIgnore. See search-run.ts.
+   */
+  docsPaths: [] as string[],
+  /**
+   * Scope for a search that passes neither `scope` nor `ignore`: "code",
+   * "docs" or "both". Empty: behave as before scope existed (searchIgnore).
+   */
+  defaultScope: '' as string,
+  /** Status labels for outdated material (see status.ts). */
+  statusRules: {} as Record<string, unknown>,
 };
 
 export type Config = typeof DEFAULTS & {

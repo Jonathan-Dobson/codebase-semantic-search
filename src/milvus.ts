@@ -156,6 +156,8 @@ export interface SearchFilters {
   chunkType?: string;
   /** Path patterns to leave out (see ignore.ts). */
   ignore?: readonly string[];
+  /** A Milvus expression the file path must match (the docs section of a scoped search). */
+  only?: string;
 }
 
 export async function searchChunks(
@@ -172,6 +174,7 @@ export async function searchChunks(
   if (filters?.chunkType) filterParts.push(`chunk_type == "${filters.chunkType}"`);
   const ignoreExpr = buildIgnoreExpr(filters?.ignore ?? []);
   if (ignoreExpr) filterParts.push(`(${ignoreExpr})`);
+  if (filters?.only) filterParts.push(`(${filters.only})`);
 
   const filterExpr =
     filterParts.length > 0 ? filterParts.join(' && ') : undefined;

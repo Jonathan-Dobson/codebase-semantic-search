@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`scope` search parameter (`code` | `docs` | `both`), on HTTP and MCP.** `both` returns
+  two separately ranked sections, code (up to `top_k`) and docs (up to 10), so docs can be
+  searched by default without crowding out code. Docs are `docsPaths` (rc), falling back to
+  `searchIgnore`; rc `defaultScope` applies when a request passes neither `scope` nor
+  `ignore`, and without it behaviour is unchanged. `scope` with `ignore` is HTTP 400.
+- **Status labels for outdated material.** Every hit carries `status` (`current`,
+  `archived`, `superseded`, `partly-superseded`) and, when named, `supersededBy` and
+  `statusDate`, worked out at query time from the working tree (archive folders, a status
+  line in a Markdown file's header, replacement links in index files; rc `statusRules`), so
+  no reindex. Markdown output shows a label such as `[SUPERSEDED by docs/b.md, 2026-11-17]`.
+- **Outdated hits rank lower, never hidden:** ordered by `score × statusRules.penalty`
+  (default 0.9, JSON `rankScore`), filtered by the raw score. `status: "current"` leaves
+  them out.
+
+### Changed
+- The HTTP and MCP search handlers share one implementation (`src/search-run.ts`) instead
+  of two copies of the filter and render logic.
+
 ## [0.3.1] - 2026-10-12
 
 ### Added
