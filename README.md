@@ -374,7 +374,7 @@ instead of `N × 200`.
 | `codesearch cache prune [--max-mb N]` | Drop the least recently used vectors until the cache fits N MB (default `embeddingCacheMaxMB`), and shrink the file |
 | `codesearch cache clear` | Empty this collection's embedding cache |
 | `codesearch cache seed` | Copy the vectors already in the collection into the cache, so a rebuild embeds nothing it has |
-| `codesearch serve` | HTTP search server on `:7700` (humans / curl fallback) |
+| `codesearch serve` | HTTP search server and search page on `127.0.0.1:7700` (humans / curl fallback) |
 | `codesearch watch` | File watcher only (no HTTP) |
 | `codesearch serve:watch` | HTTP server + watcher in one process |
 | `codesearch mcp` | stdio MCP server (spawned automatically by agent runtimes; rarely run manually) |
@@ -385,7 +385,7 @@ instead of `N × 200`.
 All config is overridable via `.codesearchrc.json` or env vars
 (`OLLAMA_HOST`, `MILVUS_HOST`, `MILVUS_PORT`, `EMBEDDING_MODEL`,
 `EMBEDDING_DIMENSIONS`, `EMBEDDING_DOCUMENT_PREFIX`, `EMBEDDING_QUERY_PREFIX`,
-`SEARCH_PORT`, `MCP_PORT`, `CODESEARCH_EMBEDDING_CACHE`, `CODESEARCH_CACHE_DIR`,
+`SEARCH_PORT`, `SEARCH_HOST`, `MCP_PORT`, `CODESEARCH_EMBEDDING_CACHE`, `CODESEARCH_CACHE_DIR`,
 `CODESEARCH_TRACK_DIR`).
 
 `searchIgnore` lists path patterns searches leave out unless a request passes `ignore`
@@ -584,6 +584,28 @@ project, with no port to share at all.
 Base URL: `http://localhost:7700` (port overridable via `SEARCH_PORT`).
 The HTTP API exposes the same data as the MCP server; it's intended for
 humans debugging with curl / Postman, or for tools that can't speak MCP.
+
+### Search page: `GET /`
+
+Open `http://127.0.0.1:7700/` in a browser to search by hand. The header shows what is being
+searched (collection, embedding model and prefixes, chunk count, tracked branch, indexed commit,
+and whether tracking is paused), which matters when more than one collection is built from the
+same project. The form has every `/search` filter: `scope` (both shows two sections), number
+of results, `language`, `module`, `chunk_type`, `status` and `ignore` (type `none` to search
+everything). Each hit shows its path and lines, symbol, score with its band (0.75 or above
+strong, 0.55 to 0.75 check, below 0.55 noise) and any status label. Clicking a hit's code reads
+more of the file around it through `POST /read`. The page is one HTML file in `web/` with no
+libraries and nothing loaded from elsewhere; file text is only ever shown as text.
+
+### Who can reach it
+
+The server listens on **127.0.0.1 only** (up to 0.8.1 it listened on every interface). To listen
+elsewhere, set `searchHost` in `.codesearchrc.json` or `SEARCH_HOST`, knowing that `/read`
+returns any file under the workspace root to whoever can reach the port. Every request must
+also be addressed to `localhost`, `127.0.0.1`, `[::1]` or the `searchHost` address (the Host
+header), and a POST sent by a page on another site (its Origin header) is refused: both stop
+a web page from reaching the server through the visitor's browser (DNS rebinding). Refused
+requests get `403`.
 
 ### `POST /search` — semantic search by meaning
 
@@ -1017,6 +1039,7 @@ curl -s -X POST http://localhost:7700/read -H "Content-Type: application/json" \
 ### Other endpoints
 
 `GET /health` — liveness check. `GET /stats` — collection stats (chunk count, etc.).
+`GET /` — the search page (above).
 
 ## Project Layout
 
@@ -1031,7 +1054,7 @@ codebase-semantic-search/
 │   ├── chunker.ts           # AST-aware chunker (ts-morph for TS/JS, tree-sitter for C++)
 │   ├── embedder.ts          # Ollama client
 │   ├── milvus.ts            # Milvus client (create/upsert/search/delete)
-│   ├── search-server.ts     # Express HTTP API (humans / curl fallback)
+│   ├── search-server.ts     # Express HTTP API + search page (humans / curl fallback)
 │   ├── watcher.ts           # Chokidar file watcher (waits for git, one rescan flag)
 │   ├── lock.ts              # one writer per collection
 │   ├── track.ts             # the tracked branch: state, pause check, cost estimate
@@ -1055,6 +1078,7 @@ codebase-semantic-search/
 │       ├── cache.ts         # embedding cache: stats, prune, clear
 │       ├── track.ts         # track <branch> / untrack
 │       └── status.ts        # config + stats
+├── web/                     # the search page served at GET / (index.html, favicon.svg)
 └── templates/               # bundled init templates (written into your project)
     ├── codesearchrc.json                       # project config
     ├── codesearch-instructions.md              # canonical MCP + HTTP reference (written to .github/instructions/)

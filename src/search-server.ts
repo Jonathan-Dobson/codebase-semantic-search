@@ -1,4 +1,8 @@
-import express, { type Express, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import type { Server } from 'http';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
 import { trackingStats } from './track.js';
 import { CONFIG } from './config.js';
@@ -72,9 +76,77 @@ function parseFormat(raw: unknown): { ok: true; format: ResponseFormat } | { ok:
   return { ok: true, format: raw as ResponseFormat };
 }
 
+// The search page (GET /) and its few static files. `web/` sits beside `src/` and `dist/`,
+// so the same relative path works from the TypeScript source and from the built package.
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const STATIC_FILES: Record<string, string> = {
+  'favicon.svg': 'image/svg+xml',
+};
+// The page builds every result with textContent (nothing is parsed as HTML), so it needs no
+// sanitiser; this policy stops it loading anything from elsewhere regardless.
+const PAGE_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/**
+ * Host names a request may be addressed to: loopback, plus `searchHost` when it is set to a
+ * specific address. Anything else is refused, so a web page on another site can't reach this
+ * server through DNS rebinding (a hostname of its own that resolves to 127.0.0.1).
+ */
+function allowedHost(hostname: string | undefined): boolean {
+  if (!hostname) return false;
+  const h = hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(h)) return true;
+  const own = CONFIG.searchHost.toLowerCase();
+  return own !== '0.0.0.0' && own !== '::' && (h === own || h === `[${own}]`);
+}
+
+function hostGuard(req: Request, res: Response, next: NextFunction): void {
+  if (!allowedHost(req.hostname)) {
+    res.status(403).json({ success: false, error: 'forbidden: requests must be addressed to localhost' });
+    return;
+  }
+  // A page on another site may POST here from a visitor's browser; refuse its Origin.
+  const origin = req.headers.origin;
+  if (req.method !== 'GET' && req.method !== 'HEAD' && origin) {
+    let originHost: string | undefined;
+    try { originHost = new URL(origin).hostname; } catch { originHost = undefined; }
+    if (!allowedHost(originHost)) {
+      res.status(403).json({ success: false, error: 'forbidden: cross-origin request' });
+      return;
+    }
+  }
+  next();
+}
+
+function sendWebFile(res: Response, name: string, type: string): void {
+  res.set({
+    'Content-Type': type,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': PAGE_CSP,
+  });
+  res.send(fs.readFileSync(path.join(WEB_DIR, name)));
+}
+
 export function createApp(): Express {
   const app = express();
+  app.use(hostGuard);
   app.use(express.json());
+
+  // The search page, for searching by hand in a browser.
+  app.get('/', (_req, res) => sendWebFile(res, 'index.html', 'text/html; charset=utf-8'));
+  app.get('/favicon.ico', (_req, res) => sendWebFile(res, 'favicon.svg', STATIC_FILES['favicon.svg']));
+  app.get('/static/:name', (req: Request<{ name: string }>, res: Response) => {
+    const type = STATIC_FILES[req.params.name];
+    if (!type) {
+      res.status(404).json({ success: false, error: 'not found' });
+      return;
+    }
+    sendWebFile(res, req.params.name, type);
+  });
 
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok', collection: CONFIG.collectionName });
@@ -506,23 +578,35 @@ async function resolveBatch(ids: number[]): Promise<{
   return { results, requested: ids.length, succeeded, failed };
 }
 
+/** Listen on `searchHost` (127.0.0.1 unless configured otherwise). Resolves once listening. */
+export function listen(app: Express, port: number = CONFIG.searchPort, host: string = CONFIG.searchHost): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, host, () => resolve(server));
+    server.on('error', reject);
+  });
+}
+
 export async function startServer(): Promise<void> {
   await ensureCollection();
   const stats = await getCollectionStats();
   console.log(`Collection has ${stats.count} chunks indexed.`);
 
   const app = createApp();
-  app.listen(CONFIG.searchPort, () => {
-    console.log(
-      `\nCodebase Semantic Search API running at http://localhost:${CONFIG.searchPort}`,
-    );
-    console.log(`  POST /search             — semantic search (default: markdown; pass format:"json" for structured response)`);
-    console.log(`  POST /read               — fetch a slice of a file by line range`);
-    console.log(`  GET  /clip/:id           — fetch one clip by its short id (from /search results)`);
-    console.log(`  GET  /clips?ids=1,2,3    — batch fetch (small batches, curl-friendly)`);
-    console.log(`  POST /clips  {ids:[..]}  — batch fetch (large batches)`);
-    console.log(`  GET  /stats              — collection stats`);
-    console.log(`  GET  /health             — health check`);
-    console.log(`\n  Clip store: in-memory, FIFO evict @ ${10000} entries, ${READ_MAX_FILE_SIZE / 1024 / 1024} MB file cap, ${READ_MAX_RANGE} line range cap per call`);
-  });
+  await listen(app);
+  const shownHost = CONFIG.searchHost.includes(':') ? `[${CONFIG.searchHost}]` : CONFIG.searchHost;
+  console.log(
+    `\nCodebase Semantic Search API running at http://${shownHost}:${CONFIG.searchPort}`,
+  );
+  console.log(`  GET  /                   — search page (open in a browser)`);
+  console.log(`  POST /search             — semantic search (default: markdown; pass format:"json" for structured response)`);
+  console.log(`  POST /read               — fetch a slice of a file by line range`);
+  console.log(`  GET  /clip/:id           — fetch one clip by its short id (from /search results)`);
+  console.log(`  GET  /clips?ids=1,2,3    — batch fetch (small batches, curl-friendly)`);
+  console.log(`  POST /clips  {ids:[..]}  — batch fetch (large batches)`);
+  console.log(`  GET  /stats              — collection stats`);
+  console.log(`  GET  /health             — health check`);
+  console.log(`\n  Clip store: in-memory, FIFO evict @ ${10000} entries, ${READ_MAX_FILE_SIZE / 1024 / 1024} MB file cap, ${READ_MAX_RANGE} line range cap per call`);
+  if (!['127.0.0.1', 'localhost', '::1'].includes(CONFIG.searchHost)) {
+    console.log(`\n  Note: listening on ${CONFIG.searchHost}, not loopback only (searchHost / SEARCH_HOST).`);
+  }
 }

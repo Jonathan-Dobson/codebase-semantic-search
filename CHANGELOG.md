@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **A search page** at `GET /` on the HTTP server (`codesearch serve`, `http://127.0.0.1:7700/`),
+  for searching by hand in a browser. Its header shows the collection, embedding model and
+  prefixes, chunk count, tracked branch, indexed commit and whether tracking is paused, so it's
+  clear which collection is being searched. It has every `/search` filter (`scope`, number of
+  results, `language`, `module`, `chunk_type`, `status`, `ignore`), shows each hit's score band
+  (strong 0.75+, check 0.55–0.75, noise below) and status label, and opens more of the file
+  around a hit through `/read`. One HTML file (`web/index.html`), no libraries, nothing loaded
+  from elsewhere; file text is never parsed as HTML.
+- `searchHost` (`SEARCH_HOST`): the address the HTTP server listens on.
+
+### Changed
+- **Security: the HTTP server listens on 127.0.0.1 only** (was every interface, `*:7700`). Set
+  `searchHost` / `SEARCH_HOST` to listen elsewhere. Anything that reached port 7700 from another
+  machine or a container now needs that setting.
+- **Security: requests must be addressed to localhost.** A request whose Host header isn't
+  `localhost`, `127.0.0.1`, `[::1]` (or the `searchHost` address) gets `403`, and so does a POST
+  whose Origin header names another site. This stops a web page from using the visitor's
+  browser to search the index or read files through `/read` (DNS rebinding).
+
 ## [0.8.1] - 2026-12-15
 
 ### Fixed

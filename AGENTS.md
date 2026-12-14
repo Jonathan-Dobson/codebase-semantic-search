@@ -40,6 +40,7 @@ src/            TypeScript source
   search-*.ts, mcp-*.ts, render-search.ts   the HTTP and MCP surfaces
 test/           node:test suites (`*.test.ts`), fakes in test/helpers/
 templates/      what `codesearch init` writes into a target project
+web/            the search page `codesearch serve` shows at GET / (one HTML file, no libraries)
 docs/GLOSSARY.md
 ```
 

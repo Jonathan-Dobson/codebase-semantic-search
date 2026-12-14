@@ -18,7 +18,7 @@ export async function statusCommand(opts: { verify?: boolean; fix?: boolean } = 
   console.log(`  Ollama host:      ${CONFIG.ollamaHost}`);
   console.log(`  Milvus host:      ${CONFIG.milvusHost}:${CONFIG.milvusPort}`);
   console.log(`  Collection:       ${CONFIG.collectionName}`);
-  console.log(`  Search port:      ${CONFIG.searchPort}`);
+  console.log(`  Search server:    ${CONFIG.searchHost}:${CONFIG.searchPort}`);
   console.log(`  MCP HTTP port:    ${CONFIG.mcpPort} (codesearch mcp --http)`);
   console.log(`  MCP server name:  ${CONFIG.mcpServerName}`);
   console.log(
