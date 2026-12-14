@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`npm install codebase-semantic-search` no longer hangs** (#21). `tree-sitter-cpp` pulled in the
+  newest `tree-sitter-c`, which wants `tree-sitter` ^0.22 while `tree-sitter-cpp` and this package
+  want ^0.21, and npm's resolver swapped the two forever. `tree-sitter-c` is now pinned to 0.23.2,
+  the last release that accepts ^0.21, as a direct optional dependency (and an `overrides` entry
+  for this repo's own lockfile). A test checks that every grammar accepts the installed
+  `tree-sitter`, so a future bump can't bring the conflict back unnoticed.
+
 ## [0.8.0] - 2026-12-15
 
 ### Changed
