@@ -14,6 +14,9 @@
  *      never finds the file missing.
  *   5. Save the ledger after every batch (temp file + rename), so an interrupted run resumes.
  *   6. Between batches, stop if the caller says the tree has moved on (the watcher does).
+ *
+ * Every chunk is looked up in the embedding cache (embed-cache.ts) first; only text the cache
+ * hasn't seen with this model and prefix is sent to the model, and its vectors are cached.
  */
 import fs from 'fs';
 import path from 'path';
@@ -41,6 +44,7 @@ import {
   getCollectionStats,
 } from './milvus.js';
 import { acquireLock } from './lock.js';
+import { openEmbedCache, type EmbedCache, type CacheSettings } from './embed-cache.js';
 
 /** Chunks per embed batch. A batch holds whole files, so it can run over for a large file. */
 export const EMBED_BATCH = 20;
@@ -84,6 +88,11 @@ export interface IndexOptions {
   quiet?: boolean;
   /** Skip taking the writer lock (the caller already holds it, e.g. the watcher). */
   lockHeld?: boolean;
+  /**
+   * The embedding cache. Omitted: open CONFIG.cacheFile for this run (unless
+   * embeddingCache is false). null: embed everything, cache nothing.
+   */
+  cache?: EmbedCache | null;
 }
 
 export interface IndexResult {
@@ -95,6 +104,11 @@ export interface IndexResult {
   filesRemoved: number;
   /** Files skipped because they changed again between the scan and their batch. */
   filesSkipped: number;
+  /** Chunks written to the collection (from the cache or the model). */
+  chunksStored: number;
+  /** Of those, chunks whose vectors came from the embedding cache. */
+  chunksCached: number;
+  /** Chunks sent to the model (cache misses). */
   chunksEmbedded: number;
   /** True when shouldStop ended the run early. */
   stopped: boolean;
@@ -110,6 +124,18 @@ export async function runIndexer(opts: IndexOptions = {}): Promise<IndexResult> 
 }
 
 async function indexOnce(opts: IndexOptions): Promise<IndexResult> {
+  const ownCache = opts.cache === undefined && !opts.dryRun && CONFIG.embeddingCache;
+  const cache = ownCache
+    ? await openEmbedCache(CONFIG.cacheFile, (m) => !opts.quiet && console.warn((opts.prefix ?? '') + m))
+    : opts.cache ?? null;
+  try {
+    return await indexWith(opts, cache);
+  } finally {
+    if (ownCache) cache?.close();
+  }
+}
+
+async function indexWith(opts: IndexOptions, cache: EmbedCache | null): Promise<IndexResult> {
   const {
     full = false,
     dryRun = false,
@@ -129,8 +155,36 @@ async function indexOnce(opts: IndexOptions): Promise<IndexResult> {
   };
   const result: IndexResult = {
     filesScanned: 0, filesHashed: 0, filesChanged: 0, filesIndexed: 0,
-    filesRemoved: 0, filesSkipped: 0, chunksEmbedded: 0, stopped: false,
+    filesRemoved: 0, filesSkipped: 0, chunksStored: 0, chunksCached: 0, chunksEmbedded: 0, stopped: false,
   };
+  // What the vectors depend on besides the text; read once so a run can't mix settings.
+  const cacheSettings: CacheSettings = { embeddingModel: CONFIG.embeddingModel, documentPrefix: CONFIG.documentPrefix };
+  let cachedNew = 0;
+
+  /** Vectors for `texts`: from the cache where it has them, from the model for the rest. */
+  async function vectorsFor(texts: string[]): Promise<(number[] | null)[]> {
+    if (!cache) {
+      result.chunksEmbedded += texts.length;
+      return embed(texts);
+    }
+    const out = cache.getMany(cacheSettings, texts);
+    const missing: number[] = [];
+    out.forEach((v, i) => {
+      if (!v) missing.push(i);
+    });
+    result.chunksCached += texts.length - missing.length;
+    if (missing.length > 0) {
+      const missTexts = missing.map((i) => texts[i]);
+      result.chunksEmbedded += missTexts.length;
+      const fresh = await embed(missTexts);
+      cache.putMany(cacheSettings, missTexts, fresh);
+      cachedNew += fresh.filter((v) => Array.isArray(v)).length;
+      missing.forEach((idx, j) => {
+        out[idx] = fresh[j] ?? null;
+      });
+    }
+    return out;
+  }
 
   if (!prefix) log('=== Codebase Semantic Indexer ===\n');
   log('Scanning files...');
@@ -210,7 +264,7 @@ async function indexOnce(opts: IndexOptions): Promise<IndexResult> {
     batchNum++;
 
     const chunks = batch.flatMap((b) => b.chunks);
-    const embeddings = chunks.length > 0 ? await embed(chunks.map((c) => c.content)) : [];
+    const embeddings = chunks.length > 0 ? await vectorsFor(chunks.map((c) => c.content)) : [];
 
     let offset = 0;
     for (const item of batch) {
@@ -224,14 +278,22 @@ async function indexOnce(opts: IndexOptions): Promise<IndexResult> {
       await replaceFile(store, item.file.relativePath, item.chunks, vecs as number[][]);
       state.files[item.file.relativePath] = { hash: item.hash, mtimeMs: item.file.mtimeMs, size: item.file.size };
       result.filesIndexed++;
-      result.chunksEmbedded += item.chunks.length;
+      result.chunksStored += item.chunks.length;
     }
     save(state);
 
     const done = changes.toIndex.length - queue.length;
-    write(`\r${prefix}  Progress: ${done}/${changes.toIndex.length} files, ${result.chunksEmbedded} chunks (batch ${batchNum})`);
+    write(
+      `\r${prefix}  Progress: ${done}/${changes.toIndex.length} files, ${result.chunksStored} chunks`
+        + `${cache ? ` (${result.chunksCached} cached)` : ''} (batch ${batchNum})`,
+    );
   }
   write('\n');
+
+  if (cache && cachedNew > 0) {
+    const removed = cache.prune(CONFIG.embeddingCacheMaxMB * 1024 * 1024);
+    if (removed > 0) log(`  Embedding cache over ${CONFIG.embeddingCacheMaxMB} MB: dropped ${removed} least recently used vector(s).`);
+  }
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
   let total = '';
@@ -240,8 +302,9 @@ async function indexOnce(opts: IndexOptions): Promise<IndexResult> {
     if (stats) total = ` ${stats.count} total chunks in collection.`;
   }
   log(
-    `Done in ${elapsed}s: embedded ${result.chunksEmbedded} chunk(s) from ${result.filesIndexed} file(s),`
-      + ` removed ${result.filesRemoved}, skipped ${result.filesSkipped}.${total}`,
+    `Done in ${elapsed}s: stored ${result.chunksStored} chunk(s) from ${result.filesIndexed} file(s)`
+      + (cache ? ` (${result.chunksCached} from the cache, ${result.chunksEmbedded} embedded)` : '')
+      + `, removed ${result.filesRemoved}, skipped ${result.filesSkipped}.${total}`,
   );
   return result;
 

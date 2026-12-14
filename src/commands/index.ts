@@ -4,6 +4,8 @@ import { LockHeldError } from '../lock.js';
 interface IndexOptions {
   full?: boolean;
   dryRun?: boolean;
+  /** commander sets this false for --no-cache. */
+  cache?: boolean;
 }
 
 export async function indexCommand(opts: IndexOptions): Promise<void> {
@@ -11,6 +13,7 @@ export async function indexCommand(opts: IndexOptions): Promise<void> {
     await runIndexer({
       full: opts.full,
       dryRun: opts.dryRun,
+      ...(opts.cache === false ? { cache: null } : {}),
     });
   } catch (err) {
     if (err instanceof LockHeldError) {

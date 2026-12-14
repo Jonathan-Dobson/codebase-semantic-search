@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Embedding cache** (issue #9, proposal 2). Every vector the model makes is kept in SQLite
+  (`node:sqlite`, no new dependency) at `~/.local/share/codesearch/cache/<collection>.db`,
+  outside the project so every worktree shares it. The key is
+  `sha256(embeddingModel + "\0" + documentPrefix + "\0" + chunk text)`; the value is the
+  vector as float32 bytes and its dimensions. The indexer looks every chunk up first and
+  sends only the misses to the model. A branch round trip, however far apart the two
+  switches are, a rebase, a revert, or a rebuild after the collection was dropped (including
+  `index --full`) embeds nothing it has embedded before. Another model or prefix never
+  reuses these vectors; both are kept, so switching back is free.
+  - Capped at `embeddingCacheMaxMB` (default 2048); past it, the least recently used
+    vectors are dropped at the end of a run.
+  - `codesearch cache stats | prune [--max-mb N] | clear`, and `codesearch index --no-cache`.
+  - `"embeddingCache": false` or `CODESEARCH_EMBEDDING_CACHE=0` turns it off;
+    `CODESEARCH_CACHE_DIR` moves it. `codesearch status` shows where it is.
+  - Needs Node 22.13+. On Node 20 or 22.5–22.12 without `--experimental-sqlite`, indexing
+    prints one notice and works without the cache (`engines` stays `>=20`).
+  - The run summary now says how many chunks came from the cache and how many were
+    embedded. `IndexResult` gains `chunksStored` and `chunksCached`; `chunksEmbedded` now
+    counts only chunks sent to the model.
+- **`watchBranch`** (rc file or `CODESEARCH_WATCH_BRANCH`): the watcher indexes only while
+  `HEAD` is on that branch, and rescans when it comes back.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added

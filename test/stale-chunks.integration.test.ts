@@ -17,6 +17,7 @@ const collection = `csearch_it_${process.pid}_${Date.now()}`;
 
 test('incremental reindex of an edited file leaves no stale chunks', { skip: !enabled && 'set CODESEARCH_IT=1' }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-it-'));
+  process.env.CODESEARCH_CACHE_DIR = path.join(root, '.cache');
   fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({
     indexDirs: ['docs'], collectionName: collection, maxChunkTokens: 200, chunkOverlapLines: 2,
   }));

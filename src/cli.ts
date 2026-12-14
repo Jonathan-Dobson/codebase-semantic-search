@@ -11,6 +11,7 @@
  *   serve:watch     HTTP search server + file watcher in one process
  *   mcp             stdio MCP server (for agents that speak MCP); --http for one shared server
  *   status          Show collection stats and config summary
+ *   cache           Embedding cache: stats, prune, clear
  */
 import { Command } from 'commander';
 import { initCommand } from './commands/init.js';
@@ -23,6 +24,7 @@ import { statusCommand } from './commands/status.js';
 import { doctorCommand } from './commands/doctor.js';
 import { upCommand } from './commands/up.js';
 import { downCommand } from './commands/down.js';
+import { cacheStatsCommand, cachePruneCommand, cacheClearCommand } from './commands/cache.js';
 import { version } from './version.js';
 
 const program = new Command();
@@ -68,6 +70,7 @@ program
   )
   .option('--full', 'drop the collection and rebuild from scratch')
   .option('--dry-run', 'show what would change without writing')
+  .option('--no-cache', 'embed every chunk with the model, ignoring and not filling the embedding cache')
   .action(indexCommand);
 
 program
@@ -127,6 +130,17 @@ program
     'Stop Milvus (docker compose down). Volumes are preserved — your index stays. Use `docker compose down -v` separately to also remove volumes.',
   )
   .action(downCommand);
+
+const cache = program
+  .command('cache')
+  .description('The embedding cache: vectors already computed, so the same text is never embedded twice');
+cache.command('stats').description('Show where the cache is, how many vectors it holds, and for which models').action(cacheStatsCommand);
+cache
+  .command('prune')
+  .description('Remove the least recently used vectors until the cache fits a size, and shrink the file')
+  .option('--max-mb <n>', 'size to prune to, in MB (default: embeddingCacheMaxMB, 2048)', (v) => Number(v))
+  .action(cachePruneCommand);
+cache.command('clear').description('Remove every vector from this collection\'s cache').action(cacheClearCommand);
 
 program.parseAsync().catch((err) => {
   console.error('codesearch: fatal:', err.message);

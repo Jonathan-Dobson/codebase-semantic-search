@@ -91,6 +91,18 @@ const DEFAULTS = {
   defaultScope: '' as string,
   /** Status labels for outdated material (see status.ts). */
   statusRules: {} as Record<string, unknown>,
+  /**
+   * Keep every vector computed in an SQLite cache outside the project, so the same text is
+   * never embedded twice (see embed-cache.ts). false turns it off.
+   */
+  embeddingCache: true as boolean,
+  /** Size cap for the embedding cache, in MB; least recently used vectors go first. */
+  embeddingCacheMaxMB: 2048,
+  /**
+   * When set (e.g. "DEV"), the watcher only indexes while HEAD is on this branch, so the
+   * index stays a picture of that branch. Empty: index whatever is checked out.
+   */
+  watchBranch: '' as string,
 };
 
 export type Config = typeof DEFAULTS & {
@@ -101,6 +113,8 @@ export type Config = typeof DEFAULTS & {
   legacyStateFile: string;
   /** Where the single-writer lock for this collection lives (see lock.ts). */
   lockFile: string;
+  /** This collection's embedding cache (see embed-cache.ts). */
+  cacheFile: string;
 };
 
 /** Ledger file name for a collection. Milvus collection names are [A-Za-z0-9_] already. */
@@ -118,6 +132,17 @@ function lockFilePath(milvusHost: string, milvusPort: number, collectionName: st
     || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'codesearch', 'locks');
   const key = `${milvusHost}_${milvusPort}_${collectionName}`.replace(/[^A-Za-z0-9_.-]/g, '_');
   return path.join(dir, `${key}.lock`);
+}
+
+/**
+ * The embedding cache is keyed by collection only: vectors don't depend on which Milvus holds
+ * them, and every worktree of a project shares the file. CODESEARCH_CACHE_DIR overrides the
+ * folder (tests use it); otherwise `$XDG_DATA_HOME/codesearch/cache` (~/.local/share/...).
+ */
+function cacheFilePath(collectionName: string): string {
+  const dir = process.env.CODESEARCH_CACHE_DIR
+    || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'codesearch', 'cache');
+  return path.join(dir, `${collectionName.replace(/[^A-Za-z0-9_.-]/g, '_')}.db`);
 }
 
 function loadRcFile(projectRoot: string): Partial<Config> {
@@ -169,6 +194,12 @@ function buildConfig(): Config {
     stateFile,
     legacyStateFile,
     lockFile: lockFilePath(milvusHost, milvusPort, collectionName),
+    cacheFile: cacheFilePath(collectionName),
+    embeddingCache: env.CODESEARCH_EMBEDDING_CACHE !== undefined
+      ? !['0', 'false', 'off', 'no'].includes(env.CODESEARCH_EMBEDDING_CACHE.toLowerCase())
+      : rc.embeddingCache ?? DEFAULTS.embeddingCache,
+    embeddingCacheMaxMB: Number(rc.embeddingCacheMaxMB ?? DEFAULTS.embeddingCacheMaxMB),
+    watchBranch: env.CODESEARCH_WATCH_BRANCH ?? rc.watchBranch ?? DEFAULTS.watchBranch,
     ollamaHost: env.OLLAMA_HOST || rc.ollamaHost || DEFAULTS.ollamaHost,
     embeddingModel,
     milvusHost: env.MILVUS_HOST || rc.milvusHost || DEFAULTS.milvusHost,

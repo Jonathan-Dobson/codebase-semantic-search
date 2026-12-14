@@ -10,7 +10,7 @@ import { FakeStore, fakeEmbed, waitFor } from './helpers/fakes.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-watch-'));
 process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
-fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'watch_test' }));
+fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'watch_test', embeddingCache: false }));
 fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.search-index-state*.json\n');
 fs.mkdirSync(path.join(root, 'docs'));
 const para = (n: string) => `This paragraph about ${n} is long enough to be a chunk of its own in the markdown chunker, which wants over thirty tokens.`;

@@ -12,6 +12,7 @@ import { FakeStore, fakeEmbed } from './helpers/fakes.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-lock-'));
 process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
+process.env.CODESEARCH_CACHE_DIR = path.join(root, '.cache');
 fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'lock_test' }));
 fs.mkdirSync(path.join(root, 'docs'));
 fs.writeFileSync(path.join(root, 'docs', 'a.md'), '# A\n\nA paragraph long enough to be embedded as a chunk by the markdown chunker here.\n');

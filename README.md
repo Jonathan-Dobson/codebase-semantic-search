@@ -104,7 +104,7 @@ which npm skips if it cannot build (see [C++ support](#c-support-optional-native
 
 | Need | Why | Where |
 |---|---|---|
-| **Node.js ≥ 20** | The `engines` requirement | any platform |
+| **Node.js ≥ 20** (22.13+ for the embedding cache) | The `engines` requirement. The [embedding cache](#how-indexing-keeps-up) uses the built-in `node:sqlite`; on older Node, indexing works without it | any platform |
 | **Docker + Compose v2 plugin** (`docker compose …`) | Milvus Standalone stack (Milvus + etcd + MinIO) | uses ~600 MB of images on first pull |
 | **Ollama running** on `http://127.0.0.1:11434` | Provides the embedding endpoint. `up` will *throw* if it's not reachable — `up` does **not** auto-install Ollama (system service requires sudo, out of scope for an npm package) | see install notes below |
 | **Embedding model** (`nomic-embed-text`, ~270 MB) | `up` **auto-pulls** this once Ollama is running — but the first pull is slow | managed by `up` |
@@ -363,6 +363,10 @@ instead of `N × 200`.
 | `codesearch index` | Reindex the codebase (incremental by default) |
 | `codesearch index --full` | Drop the collection and rebuild from scratch |
 | `codesearch index --dry-run` | Show what would change without writing |
+| `codesearch index --no-cache` | Embed every chunk with the model, without reading or filling the embedding cache |
+| `codesearch cache stats` | Where the embedding cache is, how many vectors it holds, for which models |
+| `codesearch cache prune [--max-mb N]` | Drop the least recently used vectors until the cache fits N MB (default `embeddingCacheMaxMB`), and shrink the file |
+| `codesearch cache clear` | Empty this collection's embedding cache |
 | `codesearch serve` | HTTP search server on `:7700` (humans / curl fallback) |
 | `codesearch watch` | File watcher only (no HTTP) |
 | `codesearch serve:watch` | HTTP server + watcher in one process |
@@ -372,7 +376,8 @@ instead of `N × 200`.
 All config is overridable via `.codesearchrc.json` or env vars
 (`OLLAMA_HOST`, `MILVUS_HOST`, `MILVUS_PORT`, `EMBEDDING_MODEL`,
 `EMBEDDING_DIMENSIONS`, `EMBEDDING_DOCUMENT_PREFIX`, `EMBEDDING_QUERY_PREFIX`,
-`SEARCH_PORT`, `MCP_PORT`).
+`SEARCH_PORT`, `MCP_PORT`, `CODESEARCH_EMBEDDING_CACHE`, `CODESEARCH_CACHE_DIR`,
+`CODESEARCH_WATCH_BRANCH`).
 
 `searchIgnore` lists path patterns searches leave out unless a request passes `ignore`
 (see "`ignore` — leave paths out of a search"). Default `[]`: search everything.
@@ -402,9 +407,26 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
   lock is `~/.local/state/codesearch/locks/<milvusHost>_<milvusPort>_<collection>.lock`
   (`$XDG_STATE_HOME` and `CODESEARCH_LOCK_DIR` move it), so every worktree of a project
   shares it. A lock whose process has gone is removed.
+- **Vectors are cached.** Every vector the model makes is kept in an SQLite file outside the
+  project, `~/.local/share/codesearch/cache/<collection>.db` (`$XDG_DATA_HOME` and
+  `CODESEARCH_CACHE_DIR` move it), so every worktree of a project shares it. Before a chunk is
+  sent to the model, the indexer looks it up by
+  `sha256(embeddingModel + "\0" + documentPrefix + "\0" + chunk text)`, and only text the
+  cache hasn't seen with that model and prefix is embedded. Switching branch and back,
+  rebasing, reverting, or rebuilding a dropped collection are lookups. Another model or prefix
+  never gets these vectors, and both models' vectors are kept, so switching back is free. The
+  cache is capped at `embeddingCacheMaxMB` (2048 MB by default; about 3 KB per 768-number
+  vector, so ~650,000 vectors): past that, the least recently used go first.
+  `"embeddingCache": false` (or `CODESEARCH_EMBEDDING_CACHE=0`) turns it off;
+  `codesearch index --no-cache` skips it for one run. It needs Node 22.13+ (`node:sqlite`);
+  older Node prints one notice and indexes without it.
 - **The watcher waits for git.** File events set one "rescan needed" flag. No run starts while
   the git dir has an `index.lock`, or until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been
   still for 3 s. If files change during a run, it stops at its next batch and rescans.
+- **Optional: index one branch only.** With `"watchBranch": "DEV"` in `.codesearchrc.json`
+  (or `CODESEARCH_WATCH_BRANCH`), the watcher indexes only while `HEAD` is on that branch, so
+  the index stays a picture of it. When `HEAD` comes back, it rescans. `codesearch index`
+  ignores this setting.
 - **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
   once and writes the new per-collection file. The old file is left as it is. A ledger whose
   collection is empty is ignored, so a new collection is always fully indexed.
@@ -971,6 +993,7 @@ codebase-semantic-search/
 │   ├── search-server.ts     # Express HTTP API (humans / curl fallback)
 │   ├── watcher.ts           # Chokidar file watcher (waits for git, one rescan flag)
 │   ├── lock.ts              # one writer per collection
+│   ├── embed-cache.ts       # SQLite cache of vectors already computed
 │   ├── mcp-server.ts        # stdio MCP server (preferred for agents)
 │   ├── indexer.ts           # reindex library (used by index + watch)
 │   ├── clip-store.ts        # in-memory store of clip refs (FIFO evict)
@@ -985,6 +1008,7 @@ codebase-semantic-search/
 │       ├── mcp.ts           # stdio MCP server
 │       ├── up.ts            # one-shot bootstrap (init + Milvus + index + dev loop)
 │       ├── down.ts          # stop Milvus (volumes preserved)
+│       ├── cache.ts         # embedding cache: stats, prune, clear
 │       └── status.ts        # config + stats
 └── templates/               # bundled init templates (written into your project)
     ├── codesearchrc.json                       # project config

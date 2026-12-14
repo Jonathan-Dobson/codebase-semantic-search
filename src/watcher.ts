@@ -6,6 +6,9 @@
  * the git dir has an `index.lock`, or until HEAD (and ORIG_HEAD/FETCH_HEAD) have been still for
  * GIT_SETTLE_MS. If the flag is set again while a run is embedding, the run saves its progress
  * and stops at its next batch, and a fresh scan follows once things settle.
+ *
+ * With `watchBranch` set, runs happen only while HEAD is on that branch: off it, the flag is
+ * dropped, and when HEAD comes back a full rescan is queued.
  */
 import chokidar, { type FSWatcher } from 'chokidar';
 import fs from 'fs';
@@ -34,6 +37,8 @@ export interface WatcherOptions {
   quiet?: boolean;
   /** Called after every run (tests). */
   onRun?: (result: IndexResult) => void;
+  /** Overrides CONFIG.watchBranch (tests). */
+  watchBranch?: string;
 }
 
 export interface WatcherHandle {
@@ -90,11 +95,23 @@ export function findGitDir(start: string): string | null {
   }
 }
 
+/** The branch HEAD names (`ref: refs/heads/<branch>`), or null when detached or unreadable. */
+export function currentBranch(gitDir: string): string | null {
+  try {
+    const m = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf-8').match(/^ref:\s*refs\/heads\/(.+?)\s*$/m);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Watches the git dir by polling: is git mid-operation, and when did HEAD last move? */
 class GitActivity {
   private lastMove = 0;
   private sigs = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
+  /** Called when HEAD itself changes (a checkout). */
+  onHeadMove: () => void = () => {};
 
   constructor(private gitDir: string | null, private settleMs: number, pollMs: number) {
     if (!gitDir) return;
@@ -113,8 +130,12 @@ class GitActivity {
       } catch {
         /* absent */
       }
-      if (!initial && this.sigs.get(name) !== sig) this.lastMove = Date.now();
+      const moved = !initial && this.sigs.get(name) !== sig;
       this.sigs.set(name, sig);
+      if (moved) {
+        this.lastMove = Date.now();
+        if (name === 'HEAD') this.onHeadMove();
+      }
     }
     if (this.lockPresent()) this.lastMove = Date.now();
   }
@@ -163,6 +184,15 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
   const gitDir = findGitDir(CONFIG.workspaceRoot);
   const git = new GitActivity(gitDir, opts.gitSettleMs ?? GIT_SETTLE_MS, opts.gitPollMs ?? GIT_POLL_MS);
   if (gitDir) console.log(`[watch] Holding runs while git is busy (${gitDir}).`);
+  const watchBranch = opts.watchBranch ?? CONFIG.watchBranch;
+  if (watchBranch && !gitDir) console.warn(`[watch] watchBranch "${watchBranch}" ignored: ${CONFIG.workspaceRoot} is not in a git repository.`);
+  else if (watchBranch) console.log(`[watch] Indexing only while HEAD is on "${watchBranch}".`);
+  /** True while runs are held because HEAD is on another branch. */
+  let offBranch = false;
+  // Coming back to watchBranch: rescan, even if the checkout fired no file events.
+  git.onHeadMove = () => {
+    if (offBranch) markDirty();
+  };
 
   const settleIdle = () => {
     if (!running && !timer && !rescanNeeded) {
@@ -190,6 +220,17 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
       return;
     }
     rescanNeeded = false;
+    if (watchBranch && gitDir) {
+      const branch = currentBranch(gitDir);
+      if (branch !== watchBranch) {
+        if (!offBranch) console.log(`[watch] HEAD is on ${branch ?? 'a detached commit'}, not "${watchBranch}": not indexing until it comes back.`);
+        offBranch = true;
+        settleIdle();
+        return;
+      }
+      if (offBranch) console.log(`[watch] Back on "${watchBranch}": rescanning.`);
+      offBranch = false;
+    }
     running = runOnce().finally(() => {
       running = null;
       if (rescanNeeded) schedule(debounceMs);

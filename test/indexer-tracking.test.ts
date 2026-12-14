@@ -11,7 +11,7 @@ import { FakeStore, fakeEmbed } from './helpers/fakes.js';
 // CONFIG resolves from process.cwd() at import time: set up the project first.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-track-'));
 process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
-fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'track_test' }));
+fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'track_test', embeddingCache: false }));
 fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.search-index-state*.json\n');
 fs.mkdirSync(path.join(root, 'docs'));
 

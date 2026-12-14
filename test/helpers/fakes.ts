@@ -4,23 +4,36 @@ import type { IndexStore, EmbedFn } from '../../src/indexer.js';
 
 export class FakeStore implements IndexStore {
   rows = new Map<string, Chunk>();
+  /** The vector stored with each chunk id. */
+  vectors = new Map<string, number[]>();
   ops: string[] = [];
   async ensure() {}
-  async drop() { this.rows.clear(); }
+  async drop() { this.rows.clear(); this.vectors.clear(); }
   async count() { return this.rows.size; }
   async idsForFile(filePath: string) {
     return [...this.rows.values()].filter((c) => c.filePath === filePath).map((c) => c.id);
   }
-  async upsert(chunks: Chunk[]) {
-    for (const c of chunks) this.rows.set(c.id, c);
+  async upsert(chunks: Chunk[], embeddings: number[][] = []) {
+    chunks.forEach((c, i) => {
+      this.rows.set(c.id, c);
+      if (embeddings[i]) this.vectors.set(c.id, embeddings[i]);
+    });
     this.ops.push(`upsert ${chunks[0]?.filePath}`);
   }
   async deleteIds(ids: string[]) {
-    for (const id of ids) this.rows.delete(id);
+    for (const id of ids) {
+      this.rows.delete(id);
+      this.vectors.delete(id);
+    }
     if (ids.length) this.ops.push(`deleteIds ${ids.length}`);
   }
   async deleteFiles(paths: string[]) {
-    for (const [id, c] of this.rows) if (paths.includes(c.filePath)) this.rows.delete(id);
+    for (const [id, c] of this.rows) {
+      if (paths.includes(c.filePath)) {
+        this.rows.delete(id);
+        this.vectors.delete(id);
+      }
+    }
     this.ops.push(`deleteFiles ${paths.join(',')}`);
   }
   /** "path:start-end" for every stored chunk, sorted. */
@@ -36,8 +49,11 @@ export interface FakeEmbed {
   calls: () => number;
 }
 
-/** A fake embedder. `failOnCall` throws on that call number (1-based) to simulate a kill mid-run. */
-export function fakeEmbed(opts: { failOnCall?: number; delayMs?: number } = {}): FakeEmbed {
+/**
+ * A fake embedder. `failOnCall` throws on that call number (1-based) to simulate a kill mid-run.
+ * `vector` chooses each text's vector (default [1, 0, 0]).
+ */
+export function fakeEmbed(opts: { failOnCall?: number; delayMs?: number; vector?: (text: string) => number[] } = {}): FakeEmbed {
   let texts = 0;
   let calls = 0;
   return {
@@ -46,7 +62,7 @@ export function fakeEmbed(opts: { failOnCall?: number; delayMs?: number } = {}):
       if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
       if (opts.failOnCall === calls) throw new Error('simulated crash');
       texts += batch.length;
-      return batch.map(() => [1, 0, 0]);
+      return batch.map((t) => (opts.vector ? opts.vector(t) : [1, 0, 0]));
     },
     count: () => texts,
     calls: () => calls,
