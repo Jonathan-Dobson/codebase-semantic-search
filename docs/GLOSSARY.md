@@ -221,3 +221,19 @@ reused after a process ends, so the lock also records the process start time.
 
 **Atomic write.** Writing a file so readers see either the old version or the new one, never
 half of each: write a temp file, then rename it over the old one.
+
+## Contributing and releasing
+
+**Fork.** A copy of a GitHub repository under another account. Changes are pushed to the fork
+(`JonathanDobson/codebase-semantic-search`) and offered to the real repository
+(`Jonathan-Dobson/codebase-semantic-search`) as pull requests. See [AGENTS.md](../AGENTS.md).
+
+**Release tag.** A git tag named `vX.Y.Z` on the commit a release is built from (the merge
+commit of the release pull request). Pushing it starts the publish workflow.
+
+**Trusted publishing.** npm accepting a publish from a named GitHub Actions workflow on the
+strength of that workflow's GitHub identity, so no npm password or token is stored anywhere.
+Set up on npmjs.com for `publish.yml`.
+
+**Provenance.** A signed, public record attached to a published npm version saying which
+repository, commit and workflow built it, so anyone can check where the package came from.
