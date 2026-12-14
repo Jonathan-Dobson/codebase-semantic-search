@@ -7,8 +7,11 @@
  * GIT_SETTLE_MS. If the flag is set again while a run is embedding, the run saves its progress
  * and stops at its next batch, and a fresh scan follows once things settle.
  *
- * With `watchBranch` set, runs happen only while HEAD is on that branch: off it, the flag is
- * dropped, and when HEAD comes back a full rescan is queued.
+ * Branch tracking (track.ts): the watcher indexes only for the branch chosen with
+ * `codesearch track`. With none tracked, file changes are not indexed at all. While HEAD is
+ * off the tracked branch (another branch, detached, or mid-rebase/merge/cherry-pick/revert/
+ * bisect) it pauses, stopping a run in flight at its next batch; when HEAD comes back, or a
+ * branch is newly tracked, it runs one incremental catch-up.
  */
 import chokidar, { type FSWatcher } from 'chokidar';
 import fs from 'fs';
@@ -18,6 +21,10 @@ import { CONFIG } from './config.js';
 import { STATE_FILE_PATTERN } from './walker.js';
 import { runIndexer, milvusStore, ollamaEmbed, type IndexStore, type EmbedFn, type IndexResult } from './indexer.js';
 import { acquireLock } from './lock.js';
+import { findGitDir, headCommit } from './git.js';
+import { readTrack, pauseReason, recordIndexedCommit } from './track.js';
+
+export { findGitDir, currentBranch } from './git.js';
 
 // After the last file event, wait this long before re-indexing. Lets bursts
 // of editor saves (which fire multiple events) collapse into a single run.
@@ -37,8 +44,6 @@ export interface WatcherOptions {
   quiet?: boolean;
   /** Called after every run (tests). */
   onRun?: (result: IndexResult) => void;
-  /** Overrides CONFIG.watchBranch (tests). */
-  watchBranch?: string;
 }
 
 export interface WatcherHandle {
@@ -71,47 +76,11 @@ function buildIgnoreMatcher() {
   };
 }
 
-/**
- * The git dir for the workspace: `.git` itself, or for a worktree (where `.git` is a file
- * saying `gitdir: ...`) the worktree's own git dir, which is where its index.lock and HEAD live.
- */
-export function findGitDir(start: string): string | null {
-  let dir = path.resolve(start);
-  while (true) {
-    const dotGit = path.join(dir, '.git');
-    try {
-      const st = fs.statSync(dotGit);
-      if (st.isDirectory()) return dotGit;
-      if (st.isFile()) {
-        const m = fs.readFileSync(dotGit, 'utf-8').match(/^gitdir:\s*(.+)\s*$/m);
-        if (m) return path.resolve(dir, m[1].trim());
-      }
-    } catch {
-      /* not here */
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-
-/** The branch HEAD names (`ref: refs/heads/<branch>`), or null when detached or unreadable. */
-export function currentBranch(gitDir: string): string | null {
-  try {
-    const m = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf-8').match(/^ref:\s*refs\/heads\/(.+?)\s*$/m);
-    return m ? m[1] : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Watches the git dir by polling: is git mid-operation, and when did HEAD last move? */
 class GitActivity {
   private lastMove = 0;
   private sigs = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
-  /** Called when HEAD itself changes (a checkout). */
-  onHeadMove: () => void = () => {};
 
   constructor(private gitDir: string | null, private settleMs: number, pollMs: number) {
     if (!gitDir) return;
@@ -130,12 +99,8 @@ class GitActivity {
       } catch {
         /* absent */
       }
-      const moved = !initial && this.sigs.get(name) !== sig;
+      if (!initial && this.sigs.get(name) !== sig) this.lastMove = Date.now();
       this.sigs.set(name, sig);
-      if (moved) {
-        this.lastMove = Date.now();
-        if (name === 'HEAD') this.onHeadMove();
-      }
     }
     if (this.lockPresent()) this.lastMove = Date.now();
   }
@@ -184,15 +149,37 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
   const gitDir = findGitDir(CONFIG.workspaceRoot);
   const git = new GitActivity(gitDir, opts.gitSettleMs ?? GIT_SETTLE_MS, opts.gitPollMs ?? GIT_POLL_MS);
   if (gitDir) console.log(`[watch] Holding runs while git is busy (${gitDir}).`);
-  const watchBranch = opts.watchBranch ?? CONFIG.watchBranch;
-  if (watchBranch && !gitDir) console.warn(`[watch] watchBranch "${watchBranch}" ignored: ${CONFIG.workspaceRoot} is not in a git repository.`);
-  else if (watchBranch) console.log(`[watch] Indexing only while HEAD is on "${watchBranch}".`);
-  /** True while runs are held because HEAD is on another branch. */
-  let offBranch = false;
-  // Coming back to watchBranch: rescan, even if the checkout fired no file events.
-  git.onHeadMove = () => {
-    if (offBranch) markDirty();
+  if (CONFIG.legacyWatchBranch) {
+    console.warn(
+      `[watch] watchBranch ("${CONFIG.legacyWatchBranch}") is no longer used. Choose the branch on this machine with`
+        + ` \`codesearch track ${CONFIG.legacyWatchBranch}\` and remove watchBranch from .codesearchrc.json.`,
+    );
+  }
+
+  /** null: no branch tracked. Otherwise the branch, and why indexing waits (null = it doesn't). */
+  const tracking = (): { branch: string; pause: string | null } | null => {
+    const t = readTrack();
+    return t ? { branch: t.branch, pause: pauseReason(t.branch, gitDir) } : null;
   };
+  const describe = (t: ReturnType<typeof tracking>) =>
+    !t
+      ? 'No branch tracked: file changes are not indexed. Run `codesearch track <branch>` to choose one.'
+      : t.pause
+        ? `Paused: ${t.pause}. Catching up when HEAD is back on ${t.branch}.`
+        : `Tracking ${t.branch}: indexing changes.`;
+  // Poll the tracking choice and HEAD. When either changes (HEAD left or came back, a branch
+  // was tracked or untracked), rescan: that stops a run in flight, and on return catches up.
+  let trackSig = JSON.stringify(tracking());
+  console.log(`[watch] ${describe(tracking())}`);
+  const trackTimer = setInterval(() => {
+    const t = tracking();
+    const sig = JSON.stringify(t);
+    if (sig === trackSig) return;
+    trackSig = sig;
+    console.log(`[watch] ${describe(t)}`);
+    markDirty();
+  }, opts.gitPollMs ?? GIT_POLL_MS);
+  trackTimer.unref();
 
   const settleIdle = () => {
     if (!running && !timer && !rescanNeeded) {
@@ -220,16 +207,10 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
       return;
     }
     rescanNeeded = false;
-    if (watchBranch && gitDir) {
-      const branch = currentBranch(gitDir);
-      if (branch !== watchBranch) {
-        if (!offBranch) console.log(`[watch] HEAD is on ${branch ?? 'a detached commit'}, not "${watchBranch}": not indexing until it comes back.`);
-        offBranch = true;
-        settleIdle();
-        return;
-      }
-      if (offBranch) console.log(`[watch] Back on "${watchBranch}": rescanning.`);
-      offBranch = false;
+    const t = tracking();
+    if (!t || t.pause) {
+      settleIdle(); // untracked or paused: drop the flag; coming back is a tracking change
+      return;
     }
     running = runOnce().finally(() => {
       running = null;
@@ -241,6 +222,7 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
   const runOnce = async () => {
     const start = Date.now();
     console.log('\n[watch] Changes detected -> running incremental reindex...');
+    const commit = headCommit(CONFIG.workspaceRoot);
     try {
       const result = await runIndexer({
         prefix: '[watch] ',
@@ -248,8 +230,9 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
         embed,
         lockHeld: true,
         quiet: opts.quiet,
-        shouldStop: () => rescanNeeded || closed,
+        shouldStop: () => rescanNeeded || closed || tracking()?.pause !== null,
       });
+      if (!result.stopped) recordIndexedCommit(commit);
       opts.onRun?.(result);
       const elapsed = ((Date.now() - start) / 1000).toFixed(1);
       if (result.stopped) console.log(`[watch] Run stopped after ${elapsed}s; rescanning once the tree settles.`);
@@ -317,6 +300,7 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
       if (timer) clearTimeout(timer);
       timer = null;
       git.stop();
+      clearInterval(trackTimer);
       await watcher.close();
       if (running) await running;
       releaseLock();

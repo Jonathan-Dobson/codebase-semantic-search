@@ -1,6 +1,7 @@
 import { ensureCollection, getCollectionStats, getRecordedModel } from '../milvus.js';
 import { CONFIG, configuredModel } from '../config.js';
 import { compareSettings, ModelMismatchError } from '../model.js';
+import { describeTracking, readTrack, pauseReason } from '../track.js';
 
 export async function statusCommand(): Promise<void> {
   console.log('=== Codebase Semantic Search — status ===\n');
@@ -21,7 +22,11 @@ export async function statusCommand(): Promise<void> {
     `  Embedding cache:  ${CONFIG.embeddingCache ? CONFIG.cacheFile : 'off (embeddingCache: false)'}`
       + (CONFIG.embeddingCache ? ` (cap ${CONFIG.embeddingCacheMaxMB} MB; codesearch cache stats)` : ''),
   );
-  if (CONFIG.watchBranch) console.log(`  Watch branch:     ${CONFIG.watchBranch} (the watcher indexes only on this branch)`);
+  console.log(`  Tracked branch:   ${describeTracking()}`);
+  const t = readTrack();
+  const pause = t ? pauseReason(t.branch) : null;
+  if (pause) console.log(`                    (watcher paused: ${pause})`);
+  if (CONFIG.legacyWatchBranch) console.log(`  watchBranch:      "${CONFIG.legacyWatchBranch}" is no longer used; run codesearch track ${CONFIG.legacyWatchBranch}`);
   console.log('');
 
   let mismatch = false;

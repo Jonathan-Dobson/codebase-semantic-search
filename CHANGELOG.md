@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The watcher reindexes only for a tracked branch** (replaces `watchBranch` from 0.6.0; see
+  issue #9). A collection reflects exactly one branch, chosen with
+  `codesearch track <branch>`, because choosing builds a whole index. **With nothing tracked,
+  the watcher no longer reindexes on file changes**: after upgrading, run
+  `codesearch track <branch>` once on each machine.
+  - Off the tracked branch (another branch, a detached `HEAD`, or a rebase, merge,
+    cherry-pick, revert or bisect in progress) the watcher pauses and stops a run in flight
+    at its next batch. When `HEAD` returns it runs one incremental catch-up.
+  - `codesearch index` refuses while `HEAD` is off the tracked branch; `--any-branch` overrides.
+
+### Added
+- `codesearch track <branch>`: shows the estimated cost (files, chunks, cache hits, embeds
+  needed) and asks before doing anything. `--yes` is for scripts, and `--no-index` only
+  records the choice. Indexes straight away when `HEAD` is on the branch and no watcher holds
+  the collection; otherwise a running watcher catches up. `codesearch untrack`.
+- The tracked branch and the commit the collection reflects are kept per machine in
+  `~/.local/state/codesearch/tracking/<milvusHost>_<milvusPort>_<collection>.json`
+  (`CODESEARCH_TRACK_DIR`), not in `.codesearchrc.json`. They appear in `codesearch status`,
+  `GET /stats` and `codebase_stats` (`trackedBranch`, `indexedCommit`, `indexedAt`,
+  `trackingPaused`).
+
+### Removed
+- `watchBranch` and `CODESEARCH_WATCH_BRANCH`. If either is still set, `watch` and `status`
+  say to run `codesearch track <branch>` instead.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

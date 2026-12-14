@@ -86,20 +86,54 @@ function detectLanguage(filePath: string): string {
   return LANGUAGE_MAP[ext] || 'text';
 }
 
-export async function walkFiles(): Promise<FileEntry[]> {
+/**
+ * Which paths the indexer takes: not ignored (root .gitignore, excludePatterns, the ledgers)
+ * and of a language it knows or a text file it accepts. `relativePath` is from the workspace
+ * root. Used for the working tree (walkFiles) and for a branch's tree (track's estimate).
+ */
+export function makeFileFilter(): (relativePath: string) => boolean {
   const ig = ignore();
-
-  // Respect .gitignore at the project root if present
   const gitignorePath = path.join(CONFIG.workspaceRoot, '.gitignore');
   if (fs.existsSync(gitignorePath)) {
     ig.add(fs.readFileSync(gitignorePath, 'utf-8'));
   }
-
-  // Hard-coded exclusions
   ig.add(CONFIG.excludePatterns);
   // The indexer's own ledgers, in case an indexDirs entry covers the project root.
   ig.add(STATE_FILE_PATTERN);
 
+  return (relativePath: string) => {
+    if (ig.ignores(relativePath)) return false;
+    const match = path.basename(relativePath);
+    // Skip files with unknown extensions unless likely text
+    const lang = detectLanguage(relativePath);
+    if (lang === 'text' && !match.endsWith('.txt') && !match.endsWith('.md')) {
+      const ext = path.extname(match);
+      if (!ext || LANGUAGE_MAP[ext] === undefined) {
+        if (!['.env', '.gitignore', '.dockerignore', '.editorconfig', '.prettierrc'].some((e) => match.endsWith(e))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+}
+
+/** A FileEntry for a path whose stat is known (or made up, for a file read from git). */
+export function fileEntry(relativePath: string, stat: { mtime: Date; mtimeMs: number; size: number }): FileEntry {
+  const absolutePath = path.join(CONFIG.workspaceRoot, relativePath);
+  return {
+    absolutePath,
+    relativePath,
+    language: detectLanguage(absolutePath),
+    module: detectModule(relativePath),
+    lastModified: stat.mtime.toISOString(),
+    mtimeMs: Math.floor(stat.mtimeMs),
+    size: stat.size,
+  };
+}
+
+export async function walkFiles(): Promise<FileEntry[]> {
+  const accept = makeFileFilter();
   const files: FileEntry[] = [];
 
   for (const dir of CONFIG.indexDirs) {
@@ -122,45 +156,8 @@ export async function walkFiles(): Promise<FileEntry[]> {
 
     for (const match of matches) {
       const relativePath = isFile ? path.normalize(dir) : path.join(dir, match);
-
-      if (ig.ignores(relativePath)) continue;
-
-      const absolutePath = path.join(CONFIG.workspaceRoot, relativePath);
-
-      // Skip files with unknown extensions unless likely text
-      const lang = detectLanguage(absolutePath);
-      if (
-        lang === 'text' &&
-        !match.endsWith('.txt') &&
-        !match.endsWith('.md')
-      ) {
-        const ext = path.extname(match);
-        if (!ext || LANGUAGE_MAP[ext] === undefined) {
-          if (
-            ![
-              '.env',
-              '.gitignore',
-              '.dockerignore',
-              '.editorconfig',
-              '.prettierrc',
-            ].some((e) => match.endsWith(e))
-          ) {
-            continue;
-          }
-        }
-      }
-
-      const stat = fs.statSync(absolutePath);
-
-      files.push({
-        absolutePath,
-        relativePath,
-        language: detectLanguage(absolutePath),
-        module: detectModule(relativePath),
-        lastModified: stat.mtime.toISOString(),
-        mtimeMs: Math.floor(stat.mtimeMs),
-        size: stat.size,
-      });
+      if (!accept(relativePath)) continue;
+      files.push(fileEntry(relativePath, fs.statSync(path.join(CONFIG.workspaceRoot, relativePath))));
     }
   }
 

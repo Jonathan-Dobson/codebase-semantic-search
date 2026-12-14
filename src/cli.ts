@@ -12,6 +12,8 @@
  *   mcp             stdio MCP server (for agents that speak MCP); --http for one shared server
  *   status          Show collection stats and config summary
  *   cache           Embedding cache: stats, prune, clear
+ *   track <branch>  Choose the one branch the watcher keeps indexed (asks first; --yes)
+ *   untrack         Stop the watcher reindexing on file changes
  */
 import { Command } from 'commander';
 import { initCommand } from './commands/init.js';
@@ -24,6 +26,7 @@ import { statusCommand } from './commands/status.js';
 import { doctorCommand } from './commands/doctor.js';
 import { upCommand } from './commands/up.js';
 import { downCommand } from './commands/down.js';
+import { trackCommand, untrackCommand } from './commands/track.js';
 import { cacheStatsCommand, cachePruneCommand, cacheClearCommand } from './commands/cache.js';
 import { version } from './version.js';
 
@@ -71,7 +74,22 @@ program
   .option('--full', 'drop the collection and rebuild from scratch')
   .option('--dry-run', 'show what would change without writing')
   .option('--no-cache', 'embed every chunk with the model, ignoring and not filling the embedding cache')
+  .option('--any-branch', 'index even though HEAD is not on the tracked branch')
   .action(indexCommand);
+
+program
+  .command('track <branch>')
+  .description(
+    'Choose the one branch this collection reflects. Shows what it would cost (files, chunks, cache hits, embeds) and asks first. The watcher indexes only while HEAD is on it. Per machine, not in .codesearchrc.json.',
+  )
+  .option('-y, --yes', 'do not ask (scripts)')
+  .option('--no-index', 'record the choice only; do not index now')
+  .action(trackCommand);
+
+program
+  .command('untrack')
+  .description('Stop tracking a branch: the watcher no longer reindexes on file changes. The collection is left as it is.')
+  .action(untrackCommand);
 
 program
   .command('serve')

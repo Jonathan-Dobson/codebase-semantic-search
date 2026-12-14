@@ -73,8 +73,26 @@ it doesn't, which is then embedded and added. The run summary reports both
 (`embeddingCacheMaxMB`): each vector records when it was last stored or looked up, and the
 ones untouched the longest are removed first. `codesearch cache prune` does it by hand.
 
-**Watch branch.** The optional `watchBranch` setting. When set, the watcher indexes only while
-git's `HEAD` names that branch, so the index always pictures that one branch.
+**Tracked branch.** The one git branch a collection reflects, chosen on purpose with
+`codesearch track <branch>` (choosing builds a whole index, so it's never automatic). The
+watcher reindexes only for it; with no tracked branch it doesn't reindex at all. The choice is
+per machine, kept in a small file outside the project, not in `.codesearchrc.json`. Code:
+[`src/track.ts`](../src/track.ts). (It replaces 0.6.0's `watchBranch` setting.)
+
+**Indexed commit.** The commit `HEAD` pointed at when the collection was last fully brought up
+to date with the tracked branch. Shown in `codesearch status` and the stats as `indexedCommit`.
+
+**Paused (watcher).** The watcher's state while `HEAD` is off the tracked branch: on another
+branch, detached, or in the middle of a rebase, merge, cherry-pick, revert or bisect. It
+indexes nothing and deletes nothing, and a run in progress stops at its next batch.
+
+**Catch-up run.** The one incremental run the watcher makes when `HEAD` comes back to the
+tracked branch, or when a branch is newly tracked. It compares the tree with the ledger like
+any run, so it only embeds what really changed (and the cache usually has even that).
+
+**Cost estimate.** What `codesearch track` shows before asking: how many files would be
+indexed or removed, how many chunks they make, how many of those the embedding cache already
+has, and how many the model would have to embed (the slow part).
 
 **Rescan needed.** The watcher's one flag meaning "files changed since the last scan". Many
 events set it once. A run in progress stops at its next batch when it is set. Code:
@@ -149,6 +167,17 @@ worktree's own git dir, which has its own `HEAD` and `index.lock`.
 
 **`index.lock`.** A file git creates in the git dir while it changes the working tree or
 staging area (checkout, commit, merge) and removes when done.
+
+**Detached `HEAD`.** `HEAD` naming a commit directly instead of a branch, as during a rebase
+or after `git checkout <commit>`. The watcher pauses: no branch is checked out.
+
+**Operation in progress.** A rebase, merge, cherry-pick, revert or bisect git has started but
+not finished. Git leaves a marker in the git dir while it lasts (`rebase-merge/`,
+`rebase-apply/`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`). The watcher
+pauses until it's gone.
+
+**Blob.** Git's stored copy of one file's contents. `codesearch track` reads blobs to estimate
+the cost of a branch that isn't checked out.
 
 **`HEAD`, `ORIG_HEAD`, `FETCH_HEAD`.** Files in the git dir naming the current branch or
 commit, the commit before a reset/merge/rebase, and what the last fetch brought in. When
