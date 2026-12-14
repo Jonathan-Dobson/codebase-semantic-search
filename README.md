@@ -1082,18 +1082,33 @@ after a failed run), dispatch **Publish** from `main` in the Actions tab with th
 
 ### To cut a release
 
-1. Bump `version` in `package.json` (`npm version 0.2.0` for stable,
-   `npm version 0.2.0-beta.1 --preid=beta` for a pre-release — `npm
-   version` also commits and tags for you).
-2. Add an entry to `CHANGELOG.md` summarising what's in the cut.
-3. Push the commit and tag:
+Releases are cut by the repository owner. Anyone (or an agent) may prepare the release pull
+request.
+
+1. **Release pull request.** On a branch from `main`, bump the version without tagging:
    ```bash
-   git push --follow-tags
+   npm version 0.8.0 --no-git-tag-version
    ```
-4. CI publishes the version to npm — the dist-tag is **auto-derived from
-   the version**: `v0.2.0` → `latest`, `v0.2.0-beta.1` → `beta`,
-   `v0.2.0-rc.2` → `rc`. A GitHub Release is opened with auto-generated
-   release notes.
+   This updates `package.json` and `package-lock.json`. In `CHANGELOG.md`, turn
+   `## [Unreleased]` into `## [0.8.0] - YYYY-MM-DD` and leave a fresh, empty
+   `## [Unreleased]` above it. Open the pull request; the `release: vX.Y.Z` commits in the
+   history show the shape.
+2. **Tag the merge commit.** After the pull request merges, tag the merge commit itself (not
+   an earlier one) and push the tag with an account that can write to the repository:
+   ```bash
+   git fetch origin && git tag v0.8.0 origin/main
+   ```
+   ```bash
+   git push origin v0.8.0
+   ```
+3. **CI publishes.** The tag starts **Publish**. It checks that the tag matches
+   `package.json` (a mismatch fails the run), publishes to npm with provenance, and creates
+   the GitHub Release with generated notes. The dist-tag is **derived from the version**:
+   `v0.8.0` → `latest`, `v0.8.0-beta.1` → `beta`, `v0.8.0-rc.2` → `rc`. If a GitHub
+   Release for the tag already exists, the run updates it.
+
+Then check `npm view codebase-semantic-search version`; the registry can take a few minutes
+to show the new version.
 
 ### CI prerequisites (one-time)
 
