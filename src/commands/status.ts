@@ -16,7 +16,13 @@ export async function statusCommand(): Promise<void> {
   console.log(`  Collection:       ${CONFIG.collectionName}`);
   console.log(`  Search port:      ${CONFIG.searchPort}`);
   console.log(`  MCP HTTP port:    ${CONFIG.mcpPort} (codesearch mcp --http)`);
-  console.log(`  MCP server name:  ${CONFIG.mcpServerName}\n`);
+  console.log(`  MCP server name:  ${CONFIG.mcpServerName}`);
+  console.log(
+    `  Embedding cache:  ${CONFIG.embeddingCache ? CONFIG.cacheFile : 'off (embeddingCache: false)'}`
+      + (CONFIG.embeddingCache ? ` (cap ${CONFIG.embeddingCacheMaxMB} MB; codesearch cache stats)` : ''),
+  );
+  if (CONFIG.watchBranch) console.log(`  Watch branch:     ${CONFIG.watchBranch} (the watcher indexes only on this branch)`);
+  console.log('');
 
   let mismatch = false;
   try {

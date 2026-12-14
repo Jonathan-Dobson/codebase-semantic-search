@@ -13,6 +13,7 @@ const collection = `csearch_it_gemma_${process.pid}_${Date.now()}`;
 test('an embeddinggemma collection records its settings and answers a search', { skip: !enabled && 'set CODESEARCH_IT=1' }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-it-gemma-'));
   process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
+  process.env.CODESEARCH_CACHE_DIR = path.join(root, '.cache');
   for (const k of ['EMBEDDING_MODEL', 'EMBEDDING_DOCUMENT_PREFIX', 'EMBEDDING_QUERY_PREFIX', 'EMBEDDING_DIMENSIONS']) delete process.env[k];
   fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['src'], collectionName: collection, embeddingModel: 'embeddinggemma' }));
   fs.mkdirSync(path.join(root, 'src'));
