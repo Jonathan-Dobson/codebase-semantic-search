@@ -63,12 +63,42 @@ and `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` unchanged for 3 seconds (`GIT_SETTLE_MS
 **Incremental run / full run.** An incremental run embeds only what changed since the
 ledger. A full run (`codesearch index --full`) drops the collection and embeds everything.
 
+**Embedding model.** The model in Ollama that turns text into vectors: `nomic-embed-text`
+(the default) or `embeddinggemma`, for example. Vectors from different models can't be
+compared, even when they're the same length. Set by `embeddingModel`.
+
+**Prefix** (also *prompt*). Fixed text put in front of every chunk (`documentPrefix`) or
+query (`queryPrefix`) before embedding, because the model was trained that way. The defaults
+depend on the model (`MODEL_PREFIXES` in [`src/model.ts`](../src/model.ts)).
+
+**Dimensions.** How many numbers are in each vector (768 for both models above). The
+collection's vector field is created with this size.
+
+**Recorded settings.** The model, prefixes and dimensions stored on a collection when it is
+created. A collection with nothing recorded (built before 0.5.0) is *assumed* to be
+`nomic-embed-text` with its old prefixes.
+
+**Model mismatch.** The configured model, prefixes or dimensions differ from a collection's
+recorded settings. Everything that reads or writes the collection refuses to run
+(`ModelMismatchError` in [`src/model.ts`](../src/model.ts)).
+
+**Bench.** A test that measures search quality: queries whose right answer is known, run
+against an index, scored by where the right chunk ranks.
+
+**MRR@10 (mean reciprocal rank at 10).** For each query, 1 divided by the rank of the right
+chunk (1 if it's first, ½ if second, and so on; 0 if it isn't in the top 10), averaged over
+all queries. 1.0 is perfect.
+
+**R@k (recall at k).** The share of queries whose right chunk is in the top k results.
+
 ## Tools and systems
 
 **Milvus.** The vector database that stores the chunks and finds the nearest ones to a
 query. Runs locally in Docker on port 19530.
 
-**Ollama.** A local server that runs embedding models (port 11434).
+**Ollama.** A local server that runs embedding models (port 11434). The indexer calls its
+`/api/embed` endpoint, which takes a list of texts (`input`) and returns one vector each.
+`truncate: true` tells it to cut a text that is too long for the model instead of failing.
 
 **chokidar.** The Node library the watcher uses to hear about file changes.
 

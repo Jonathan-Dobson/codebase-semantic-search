@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Embedding model settings: `documentPrefix` and `queryPrefix`** (rc file;
+  `EMBEDDING_DOCUMENT_PREFIX` and `EMBEDDING_QUERY_PREFIX` env vars) replace the prefixes
+  hard-coded in `src/embedder.ts`. The defaults depend on the model:
+  - `nomic-embed-text`: `search_document: ` / `search_query: `, as before.
+  - `embeddinggemma`: `title: none | text: ` / `task: code retrieval | query: `.
+  - other models: none.
+
+  `EMBEDDING_DIMENSIONS` sets `embeddingDimensions`. In a bench on 2026-12-14 (5,567 chunks,
+  26 queries with known answers), `embeddinggemma` with these prefixes scored MRR@10 0.728
+  and R@5 0.92, against 0.505 and 0.58 for `nomic-embed-text`. The default is still
+  `nomic-embed-text`.
+- **Collections record their embedding settings.** A new collection stores its model,
+  prefixes and dimensions in its properties and description. `index`, `watch`, `serve`,
+  `mcp` and search refuse with a clear error when the configuration doesn't match. A
+  collection from before 0.5.0 is taken to be `nomic-embed-text` with the old prefixes, so
+  existing setups keep working. The recorded settings appear in `codesearch status`,
+  `codebase_stats` and `GET /stats`.
+
+### Changed
+- **Embeddings are batched through Ollama `/api/embed`**: one request per batch, with an
+  `input` array and `truncate: true`, instead of one `/api/embeddings` request per chunk.
+  The 3,500-character cut is kept. If a batch fails, its texts are retried one at a time.
+  `/api/embed` returns unit-length vectors, and the collection compares by cosine, so
+  existing collections rank the same (checked: cosine 1.0 between the two endpoints'
+  vectors for the same text).
+- A model that returns vectors of the wrong size is an error, not a silently stored row.
+
+- **The ledger is per collection:** `.search-index-state.<collectionName>.json`. The old
+  `.search-index-state.json` is read once as a migration and never written. A ledger whose
+  collection is empty is ignored.
+- **The watcher waits for git and keeps one "rescan needed" flag** instead of a queue of
+  runs. It starts no run while `index.lock` exists (a worktree's own git dir included), or
+  until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been still for 3 s. A run stops at its next
+  batch when files change again.
+- Files are read, hashed and chunked just before their batch, not all at the start of a run.
+  A file that changed again since the scan is skipped and left for the next run.
+- If any chunk of a file fails to embed, the file keeps its previous chunks and is retried
+  on the next run.
+
 ### Fixed
 - **A branch switch no longer re-embeds unchanged files** (issue #9). Changes are found by a
   SHA-256 content hash; mtime and size are only a fast pre-check. On 2026-12-13 a
@@ -20,19 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Two indexers can no longer write one collection at once.** There is a lock per collection
   (PID and process start time, removed once its process is gone). A second `codesearch index`
   exits with a message naming the holder.
-
-### Changed
-- **The ledger is per collection:** `.search-index-state.<collectionName>.json`. The old
-  `.search-index-state.json` is read once as a migration and never written. A ledger whose
-  collection is empty is ignored.
-- **The watcher waits for git and keeps one "rescan needed" flag** instead of a queue of
-  runs. It starts no run while `index.lock` exists (a worktree's own git dir included), or
-  until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been still for 3 s. A run stops at its next
-  batch when files change again.
-- Files are read, hashed and chunked just before their batch, not all at the start of a run.
-  A file that changed again since the scan is skipped and left for the next run.
-- If any chunk of a file fails to embed, the file keeps its previous chunks and is retried
-  on the next run.
 
 ## [0.4.0] - 2026-12-08
 

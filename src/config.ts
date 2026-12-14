@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { defaultPrefixes, type ModelSettings } from './model.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +58,13 @@ const DEFAULTS = {
   ollamaHost: 'http://127.0.0.1:11434',
   embeddingModel: 'nomic-embed-text',
   embeddingDimensions: 768,
+  /**
+   * Put in front of every chunk before it is embedded, and in front of every query. Empty
+   * here means "use the model's default" (see MODEL_PREFIXES in model.ts); set them in the rc
+   * file or EMBEDDING_DOCUMENT_PREFIX / EMBEDDING_QUERY_PREFIX to override.
+   */
+  documentPrefix: '' as string,
+  queryPrefix: '' as string,
   milvusHost: '127.0.0.1',
   milvusPort: 19530,
   collectionName: 'codebase_chunks',
@@ -142,16 +150,27 @@ function buildConfig(): Config {
   const milvusHost = env.MILVUS_HOST || rc.milvusHost || DEFAULTS.milvusHost;
   const milvusPort = parseInt(env.MILVUS_PORT || String(rc.milvusPort ?? DEFAULTS.milvusPort), 10);
 
+  const embeddingModel = env.EMBEDDING_MODEL || rc.embeddingModel || DEFAULTS.embeddingModel;
+  const prefixes = defaultPrefixes(embeddingModel);
+  // An explicit empty string (rc or env) means "no prefix", so test for presence, not truthiness.
+  const pick = (envValue: string | undefined, rcValue: string | undefined, fallback: string) =>
+    envValue !== undefined ? envValue : rcValue !== undefined ? rcValue : fallback;
+
   return {
     ...DEFAULTS,
     ...rc,
+    documentPrefix: pick(env.EMBEDDING_DOCUMENT_PREFIX, rc.documentPrefix, prefixes.documentPrefix),
+    queryPrefix: pick(env.EMBEDDING_QUERY_PREFIX, rc.queryPrefix, prefixes.queryPrefix),
+    embeddingDimensions: parseInt(
+      env.EMBEDDING_DIMENSIONS || String(rc.embeddingDimensions ?? DEFAULTS.embeddingDimensions),
+      10,
+    ),
     workspaceRoot,
     stateFile,
     legacyStateFile,
     lockFile: lockFilePath(milvusHost, milvusPort, collectionName),
     ollamaHost: env.OLLAMA_HOST || rc.ollamaHost || DEFAULTS.ollamaHost,
-    embeddingModel:
-      env.EMBEDDING_MODEL || rc.embeddingModel || DEFAULTS.embeddingModel,
+    embeddingModel,
     milvusHost: env.MILVUS_HOST || rc.milvusHost || DEFAULTS.milvusHost,
     milvusPort: parseInt(
       env.MILVUS_PORT || String(rc.milvusPort ?? DEFAULTS.milvusPort),
@@ -169,3 +188,13 @@ function buildConfig(): Config {
 }
 
 export const CONFIG: Config = buildConfig();
+
+/** The embedding settings this process is configured with. */
+export function configuredModel(config: Config = CONFIG): ModelSettings {
+  return {
+    embeddingModel: config.embeddingModel,
+    documentPrefix: config.documentPrefix,
+    queryPrefix: config.queryPrefix,
+    embeddingDimensions: config.embeddingDimensions,
+  };
+}

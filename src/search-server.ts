@@ -1,5 +1,5 @@
 import express, { type Express, type Request, type Response } from 'express';
-import { ensureCollection, getCollectionStats } from './milvus.js';
+import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
 import { CONFIG } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice, READ_MAX_RANGE, READ_MAX_FILE_SIZE } from './read-clip.js';
@@ -82,7 +82,19 @@ export function createApp(): Express {
   app.get('/stats', async (_req, res) => {
     try {
       const stats = await getCollectionStats();
-      res.json({ success: true, data: stats });
+      const recorded = await getRecordedModel();
+      res.json({
+        success: true,
+        data: {
+          ...stats,
+          collection: CONFIG.collectionName,
+          embeddingModel: recorded.settings.embeddingModel,
+          embeddingDimensions: recorded.settings.embeddingDimensions,
+          documentPrefix: recorded.settings.documentPrefix,
+          queryPrefix: recorded.settings.queryPrefix,
+          modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
+        },
+      });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
     }

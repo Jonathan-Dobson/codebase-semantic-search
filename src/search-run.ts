@@ -11,7 +11,7 @@
  * sets one; otherwise it behaves as before scope existed (`searchIgnore`).
  */
 import { embedQuery } from './embedder.js';
-import { searchChunks, type SearchResult } from './milvus.js';
+import { searchChunks, verifyCollectionModel, type SearchResult } from './milvus.js';
 import { CONFIG } from './config.js';
 import { putClip } from './clip-store.js';
 import { resolveIgnore, describeIgnore, patternToMatchExpr, type ResolvedIgnore } from './ignore.js';
@@ -159,6 +159,8 @@ export async function runSearch(input: RunSearchInput): Promise<RunSearchOutput>
   const rules = statusResolver().rules;
   const statusFilter = input.status ?? 'any';
   const base = { module: input.module, language: input.language, chunkType: input.chunkType };
+  // Refuse rather than return junk if the collection was built with another model or prefixes.
+  await verifyCollectionModel();
   const embedding = await embedQuery(input.query);
   const statusOf = (p: string) => statusResolver().get(p);
   const finishOpts = (limit: number) => ({

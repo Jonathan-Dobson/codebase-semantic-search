@@ -1,7 +1,16 @@
 import { MilvusClient, DataType, MetricType } from '@zilliz/milvus2-sdk-node';
-import { CONFIG } from './config.js';
+import { CONFIG, configuredModel } from './config.js';
 import type { Chunk } from './chunker.js';
 import { buildIgnoreExpr } from './ignore.js';
+import {
+  compareSettings,
+  legacySettings,
+  ModelMismatchError,
+  settingsFromCollection,
+  settingsToDescription,
+  settingsToProperties,
+  type ModelSettings,
+} from './model.js';
 
 let client: MilvusClient;
 
@@ -14,6 +23,54 @@ export function getMilvusClient(): MilvusClient {
   return client;
 }
 
+export interface RecordedModel {
+  settings: ModelSettings;
+  /** 'collection' = recorded at creation; 'assumed' = built before 0.5.0, taken to be nomic. */
+  source: 'collection' | 'assumed';
+}
+
+/** The embedding settings a collection was built with. */
+export async function getRecordedModel(): Promise<RecordedModel> {
+  const milvus = getMilvusClient();
+  const desc: any = await milvus.describeCollection({ collection_name: CONFIG.collectionName });
+  if (desc?.status?.error_code && desc.status.error_code !== 'Success') {
+    throw new Error(`describeCollection failed: ${desc.status.reason || desc.status.error_code}`);
+  }
+  const recorded = settingsFromCollection(desc.properties, desc.schema?.description);
+  if (recorded) return { settings: recorded, source: 'collection' };
+  const vec = (desc.schema?.fields ?? []).find((f: any) => f.name === 'embedding');
+  const dimParam = (vec?.type_params ?? []).find((p: any) => p.key === 'dim');
+  const dim = Number(vec?.dim ?? dimParam?.value ?? CONFIG.embeddingDimensions);
+  return { settings: legacySettings(dim), source: 'assumed' };
+}
+
+let verified: Promise<RecordedModel> | null = null;
+
+/**
+ * Throw ModelMismatchError unless the collection was built with the configured model,
+ * prefixes and dimensions. Cached per process once it passes.
+ */
+export function verifyCollectionModel(): Promise<RecordedModel> {
+  if (!verified) {
+    verified = (async () => {
+      const recorded = await getRecordedModel();
+      const configured = configuredModel();
+      if (compareSettings(recorded.settings, configured).length > 0) {
+        throw new ModelMismatchError(CONFIG.collectionName, recorded.settings, configured, recorded.source === 'assumed');
+      }
+      return recorded;
+    })();
+    verified.catch(() => {
+      verified = null;
+    });
+  }
+  return verified;
+}
+
+/**
+ * Create the collection if it doesn't exist, recording the embedding settings on it; if it
+ * does exist, refuse (ModelMismatchError) when it was built with different settings.
+ */
 export async function ensureCollection(): Promise<void> {
   const milvus = getMilvusClient();
   const collectionName = CONFIG.collectionName;
@@ -21,13 +78,18 @@ export async function ensureCollection(): Promise<void> {
   const hasCollection = await milvus.hasCollection({ collection_name: collectionName });
 
   if (hasCollection.value) {
+    await verifyCollectionModel();
     return;
   }
 
   console.log(`Creating collection "${collectionName}"...`);
+  const settings = configuredModel();
+  verified = null;
 
   await milvus.createCollection({
     collection_name: collectionName,
+    description: settingsToDescription(settings),
+    properties: settingsToProperties(settings),
     fields: [
       {
         name: 'id',
@@ -268,6 +330,7 @@ export async function getCollectionStats(): Promise<{ count: number }> {
 
 export async function dropCollection(): Promise<void> {
   const milvus = getMilvusClient();
+  verified = null;
   await milvus.dropCollection({ collection_name: CONFIG.collectionName });
   console.log(`Collection "${CONFIG.collectionName}" dropped.`);
 }
