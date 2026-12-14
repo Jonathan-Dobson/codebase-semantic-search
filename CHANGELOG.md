@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Requires Node.js 24 or newer** (`engines` `>=24`, was `>=20`). Node 20 reached end of life
+  in April 2026 and Node 22 ends in April 2027; 24 and 26 are the supported LTS lines.
+  `codesearch` now exits at start with a message naming the Node version and binary when it
+  is older, instead of half-working. **Before upgrading, check which `node` your services and
+  cron jobs run** (a system `/usr/bin/node` may be older than the one in your shell).
+- The embedding cache no longer has a fallback for Node without `node:sqlite`; the
+  "Embedding cache off: this Node has no node:sqlite" notice is gone.
+- `@types/node` follows the new floor (`^24`).
+- The filter for Node 22's `node:sqlite` ExperimentalWarning (#16) is removed: Node 24
+  doesn't print that warning.
+
 ### Fixed
 - No more `ExperimentalWarning: SQLite is an experimental feature` on every run under Node 22
   (Node 24 doesn't print it). The embedding cache drops that one warning while it loads

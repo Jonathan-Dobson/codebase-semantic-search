@@ -144,12 +144,17 @@ query. Runs locally in Docker on port 19530.
 **SQLite.** A small database kept in a single file, with no server to run. The embedding
 cache uses it.
 
-**`node:sqlite`.** The SQLite module built into Node.js: available without a flag from Node
-22.13 (and 23.4), behind `--experimental-sqlite` from 22.5. Using it means the cache adds no
-package to install. On Node versions without it the cache is simply off. Node 22 calls it
-*experimental* and prints an `ExperimentalWarning` (a notice Node writes to the error output
-when code uses a feature still marked experimental) when it loads. The cache only uses its
-stable core, so it hides that one notice ([`src/embed-cache.ts`](../src/embed-cache.ts)).
+**`node:sqlite`.** The SQLite module built into Node.js. Using it means the cache adds no
+package to install. It is one reason codesearch requires Node 24+, where it loads without a
+flag or a warning.
+
+**LTS (long-term support).** A Node.js release line that gets fixes for about two and a half
+years. Even-numbered lines become LTS each October; in December 2026 the supported LTS
+lines are 24 and 26 (22 ends in April 2027, 20 ended in April 2026). codesearch requires 24
+or newer (`MIN_NODE_MAJOR` in [`src/node-version.ts`](../src/node-version.ts)).
+
+**ExperimentalWarning.** A notice Node writes to the error output when code uses a feature
+Node still marks experimental. Node 22 prints one for `node:sqlite`; Node 24 doesn't.
 
 **BLOB (binary large object).** A database column holding raw bytes rather than text or a
 number. The cache stores each vector as one: its numbers written as *float32* values.

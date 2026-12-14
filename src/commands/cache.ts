@@ -1,14 +1,10 @@
 import { CONFIG } from '../config.js';
-import { openEmbedCache, cacheSupported, type EmbedCache } from '../embed-cache.js';
+import { openEmbedCache, type EmbedCache } from '../embed-cache.js';
 
 const MB = 1024 * 1024;
 const mb = (n: number) => `${(n / MB).toFixed(1)} MB`;
 
 async function open(): Promise<EmbedCache> {
-  if (!(await cacheSupported())) {
-    console.error(`codesearch cache: this Node (${process.version}) has no node:sqlite; the embedding cache needs Node 22.13+.`);
-    process.exit(1);
-  }
   const cache = await openEmbedCache(CONFIG.cacheFile, (m) => console.error(m));
   if (!cache) process.exit(1);
   return cache;

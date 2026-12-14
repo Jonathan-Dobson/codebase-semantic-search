@@ -29,6 +29,14 @@ import { downCommand } from './commands/down.js';
 import { trackCommand, untrackCommand } from './commands/track.js';
 import { cacheStatsCommand, cachePruneCommand, cacheClearCommand } from './commands/cache.js';
 import { version } from './version.js';
+import { nodeSupported, unsupportedNodeMessage } from './node-version.js';
+
+// Refuse an unsupported Node up front, with a message, rather than failing later in an
+// obscure way (for example when the embedding cache loads node:sqlite).
+if (!nodeSupported(process.version)) {
+  console.error(unsupportedNodeMessage(process.version, process.execPath));
+  process.exit(1);
+}
 
 const program = new Command();
 
