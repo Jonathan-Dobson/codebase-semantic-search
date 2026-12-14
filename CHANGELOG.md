@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Changed
 - **Requires Node.js 24 or newer** (`engines` `>=24`, was `>=20`). Node 20 reached end of life
   in April 2026 and Node 22 ends in April 2027; 24 and 26 are the supported LTS lines.
@@ -39,11 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working: rows are written without `file_hash`, `--verify` compares paths only, and a lost
   ledger still means a full re-index. To upgrade one, run `codesearch cache seed`, then
   `codesearch index --full`.
-
-### Fixed
-- No more `ExperimentalWarning: SQLite is an experimental feature` on every run under Node 22
-  (Node 24 doesn't print it). The embedding cache drops that one warning while it loads
-  `node:sqlite`. Every other warning still goes through.
 
 ## [0.7.0] - 2026-12-14
 
