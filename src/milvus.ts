@@ -111,8 +111,12 @@ export async function ensureCollection(): Promise<void> {
       { name: 'end_line', data_type: DataType.Int32 },
       { name: 'content', data_type: DataType.VarChar, max_length: 16384 },
       { name: 'last_modified', data_type: DataType.VarChar, max_length: 32 },
+      // sha256 of the file's text when this chunk was embedded (0.8.0). The collection, not
+      // the ledger, is then the record of which version of each file is indexed.
+      { name: 'file_hash', data_type: DataType.VarChar, max_length: 64 },
     ],
   });
+  hashField = Promise.resolve(true);
 
   await milvus.createIndex({
     collection_name: collectionName,
@@ -142,14 +146,78 @@ export function pairEmbedded(
   return { kept, skipped };
 }
 
+let hashField: Promise<boolean> | null = null;
+
+/**
+ * Whether the collection has the `file_hash` field. Collections made before 0.8.0 don't, and
+ * Milvus 2.5 can't add a field to an existing collection: rebuild one with `index --full`
+ * (after `codesearch cache seed`, so the rebuild embeds nothing) to get it.
+ */
+export function hasFileHashField(): Promise<boolean> {
+  if (!hashField) {
+    hashField = getMilvusClient()
+      .describeCollection({ collection_name: CONFIG.collectionName })
+      .then((desc: any) => (desc.schema?.fields ?? []).some((f: any) => f.name === 'file_hash'));
+    hashField.catch(() => {
+      hashField = null;
+    });
+  }
+  return hashField;
+}
+
+/**
+ * Every file the collection holds chunks for, with the distinct file hashes of those chunks
+ * (null for a chunk with no recorded hash). More than one hash for a file means chunks from two
+ * versions of it are mixed. Reads the whole collection with a query iterator.
+ */
+export async function fileRecords(): Promise<Map<string, (string | null)[]>> {
+  const withHash = await hasFileHashField();
+  const out = new Map<string, Set<string | null>>();
+  await scanRows(withHash ? ['file_path', 'file_hash'] : ['file_path'], (row) => {
+    const p = String(row.file_path);
+    const h = withHash && row.file_hash ? String(row.file_hash) : null;
+    if (!out.has(p)) out.set(p, new Set());
+    out.get(p)!.add(h);
+  });
+  return new Map([...out].map(([p, hs]) => [p, [...hs]]));
+}
+
+/** Every row's text and vector, for `codesearch cache seed`. */
+export async function scanVectors(onBatch: (rows: { content: string; embedding: number[] }[]) => void): Promise<void> {
+  let batch: { content: string; embedding: number[] }[] = [];
+  await scanRows(['content', 'embedding'], (row) => {
+    batch.push({ content: String(row.content), embedding: row.embedding as number[] });
+    if (batch.length >= 1000) {
+      onBatch(batch);
+      batch = [];
+    }
+  });
+  if (batch.length) onBatch(batch);
+}
+
+async function scanRows(outputFields: string[], onRow: (row: any) => void): Promise<void> {
+  const iterator = await getMilvusClient().queryIterator({
+    collection_name: CONFIG.collectionName,
+    filter: '',
+    output_fields: outputFields,
+    batchSize: 2000,
+    consistency_level: 'Strong' as any,
+  });
+  for await (const rows of iterator) {
+    for (const row of rows as any[]) onRow(row);
+  }
+}
+
 export async function upsertChunks(
   chunks: Chunk[],
   embeddings: (number[] | null)[],
+  fileHash?: string,
 ): Promise<void> {
   const milvus = getMilvusClient();
   const collectionName = CONFIG.collectionName;
 
   if (chunks.length === 0) return;
+  const withHash = await hasFileHashField();
 
   const batchSize = 100;
   for (let i = 0; i < chunks.length; i += batchSize) {
@@ -177,6 +245,7 @@ export async function upsertChunks(
       end_line: chunk.endLine,
       content: chunk.content.slice(0, 16000),
       last_modified: chunk.lastModified,
+      ...(withHash ? { file_hash: fileHash ?? '' } : {}),
     }));
 
     await milvus.upsert({
@@ -331,6 +400,7 @@ export async function getCollectionStats(): Promise<{ count: number }> {
 export async function dropCollection(): Promise<void> {
   const milvus = getMilvusClient();
   verified = null;
+  hashField = null;
   await milvus.dropCollection({ collection_name: CONFIG.collectionName });
   console.log(`Collection "${CONFIG.collectionName}" dropped.`);
 }

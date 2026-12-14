@@ -19,7 +19,8 @@ and text. Named by `collectionName` in `.codesearchrc.json`.
 **Ledger** (also *index state*, *state file*). A JSON file at the project root,
 `.search-index-state.<collectionName>.json`, recording which version of each file the
 collection holds: its content hash, mtime and size. Saved after every batch. It speeds up
-runs; the collection is the real record. Code: `loadIndexState` / `saveIndexState` in
+runs; the collection is the real record, and a lost ledger is rebuilt from the collection's
+`file_hash` values. Code: `loadIndexState` / `saveIndexState` in
 [`src/walker.ts`](../src/walker.ts).
 
 **Legacy ledger.** The pre-0.5 `.search-index-state.json`, shared by every collection and
@@ -43,6 +44,24 @@ in Ollama, so texts with similar meaning get nearby vectors. The slow part of in
 **Embed batch.** The group of chunks sent to be embedded together, about 20 (`EMBED_BATCH`
 in [`src/indexer.ts`](../src/indexer.ts)). A batch holds whole files. The ledger is saved
 after each one.
+
+**`file_hash`.** A field on every chunk in the collection (from 0.8.0): the content hash of the
+file the chunk came from. It lets the collection say which version of each file it holds, so
+the ledger can be rebuilt from it and drift can be found. Older collections don't have it.
+
+**Drift.** The collection and the ledger disagreeing about what is indexed. `codesearch status
+--verify` reports four kinds:
+- *missing*: the ledger lists a file, but the collection has no chunks for it.
+- *orphaned*: the collection has chunks for a file the ledger doesn't list. Normal runs never
+  remove these, because they take deletions from the ledger.
+- *mismatched*: the chunks come from another version of the file than the ledger says.
+- *mixed*: one file's chunks come from more than one version.
+
+A file edited since the last run is *pending*, not drift: the next run takes it. `--fix`
+repairs drift ([`src/verify.ts`](../src/verify.ts)).
+
+**Cache seed.** Copying the vectors already stored in the collection into the embedding cache
+(`codesearch cache seed`), so a full rebuild gets them from the cache instead of the model.
 
 **Replace one file at a time.** How a changed file's chunks are swapped: write the new
 chunks, then delete the old ones the new version didn't reuse. Search never sees the file
@@ -161,6 +180,10 @@ number. The cache stores each vector as one: its numbers written as *float32* va
 
 **float32.** A number stored in 4 bytes (about 7 significant digits). Milvus stores vectors
 this way, so the cache does too: a cached vector is exactly what Milvus would hold.
+
+**Query iterator.** A Milvus way of reading every row of a collection in batches. A single
+query returns at most 16,384 rows, so reading all of them needs an iterator. Used to list each
+file's hashes and for `cache seed`.
 
 **chokidar.** The Node library the watcher uses to hear about file changes.
 
