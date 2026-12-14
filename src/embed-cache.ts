@@ -10,9 +10,8 @@
  * dimensions, plus when it was last used, for the size cap (least recently used goes first).
  *
  * The file lives outside the project (`cacheFile` in config.ts), so every worktree of a
- * project shares it. It uses `node:sqlite`, built into Node 22.13+ and 23.4+ (22.5–22.12
- * behind --experimental-sqlite). On older Node, openEmbedCache returns null and indexing
- * works as before, just without the cache.
+ * project shares it. It uses `node:sqlite`, built into Node; codesearch requires Node 24+
+ * (see node-version.ts), where it loads without a flag or a warning.
  */
 import crypto from 'crypto';
 import fs from 'fs';
@@ -217,61 +216,29 @@ function decode(blob: Uint8Array, dimensions: number): number[] | null {
   return Array.from(new Float32Array(copy.buffer));
 }
 
-let sqliteModule: Promise<{ DatabaseSync: new (file: string) => Db } | null> | null = null;
+let sqliteModule: Promise<{ DatabaseSync: new (file: string) => Db }> | null = null;
 let warned = false;
 
-/** node:sqlite, or null when this Node doesn't have it (older than 22.13, or 22.5–22.12 without the flag). */
+/**
+ * node:sqlite. Imported lazily, so that loading this module never fails at link time; the
+ * CLI has already refused a Node older than 24, where it could be missing.
+ */
 function loadSqlite() {
-  if (!sqliteModule) {
-    // Node 22 prints "ExperimentalWarning: SQLite is an experimental feature" when node:sqlite
-    // loads (Node 24 doesn't). The cache only uses its stable core, so drop that one warning;
-    // every other warning still goes through.
-    const emit = process.emitWarning;
-    process.emitWarning = function (this: unknown, warning: string | Error, ...rest: any[]) {
-      if (isSqliteExperimentalWarning(warning, rest[0])) return;
-      return (emit as (...a: any[]) => void).call(process, warning, ...rest);
-    } as typeof process.emitWarning;
-    sqliteModule = import('node:sqlite' as string)
-      .then(
-        (m: any) => m as { DatabaseSync: new (file: string) => Db },
-        () => null,
-      )
-      .finally(() => {
-        process.emitWarning = emit;
-      });
-  }
+  sqliteModule ??= import('node:sqlite' as string).then(
+    (m: any) => m as { DatabaseSync: new (file: string) => Db },
+    (err: any) => {
+      throw new Error(`node:sqlite is not available in Node ${process.version} (codesearch needs Node 24+): ${err.message}`);
+    },
+  );
   return sqliteModule;
-}
-
-/** The warning Node emits when node:sqlite loads: type ExperimentalWarning, message about SQLite. */
-export function isSqliteExperimentalWarning(warning: string | Error, typeOrOptions?: unknown): boolean {
-  const message = typeof warning === 'string' ? warning : warning?.message ?? '';
-  const type = typeof warning !== 'string' && warning?.name && warning.name !== 'Error'
-    ? warning.name
-    : typeof typeOrOptions === 'string'
-      ? typeOrOptions
-      : (typeOrOptions as { type?: string } | undefined)?.type;
-  return type === 'ExperimentalWarning' && /sqlite/i.test(message);
-}
-
-/** Whether this Node can open the cache at all. */
-export async function cacheSupported(): Promise<boolean> {
-  return (await loadSqlite()) !== null;
 }
 
 /**
  * Open (creating if needed) the cache at `file`. Returns null, with one warning per process,
- * when node:sqlite isn't available or the file can't be opened; callers then embed everything.
+ * when the file can't be opened; callers then embed everything.
  */
 export async function openEmbedCache(file: string, warn: (msg: string) => void = console.warn): Promise<EmbedCache | null> {
   const sqlite = await loadSqlite();
-  if (!sqlite) {
-    if (!warned) {
-      warned = true;
-      warn(`Embedding cache off: this Node (${process.version}) has no node:sqlite. Use Node 22.13+ to cache embeddings.`);
-    }
-    return null;
-  }
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     return new EmbedCache(new sqlite.DatabaseSync(file), file);

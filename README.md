@@ -104,12 +104,12 @@ After registration, the agent has four new tools:
 `codesearch up` shells out to three external things on your machine:
 Docker, Ollama, and `curl`. They must already be installed and reachable
 **before** you run `up`. The package itself installs cleanly via npm on any
-platform Node 20+ runs on — its only native code is the optional C++ grammar,
+platform Node 24+ runs on — its only native code is the optional C++ grammar,
 which npm skips if it cannot build (see [C++ support](#c-support-optional-native-grammar)).
 
 | Need | Why | Where |
 |---|---|---|
-| **Node.js ≥ 20** (22.13+ for the embedding cache) | The `engines` requirement. The [embedding cache](#how-indexing-keeps-up) uses the built-in `node:sqlite`; on older Node, indexing works without it | any platform |
+| **Node.js ≥ 24** (an LTS line: 24 or 26) | The `engines` requirement. `codesearch` exits with a message on older Node. The [embedding cache](#how-indexing-keeps-up) uses the built-in `node:sqlite`. If a cron job or service starts `codesearch`, make sure it runs this Node too (it may use a different `node` than your shell) | any platform |
 | **Docker + Compose v2 plugin** (`docker compose …`) | Milvus Standalone stack (Milvus + etcd + MinIO) | uses ~600 MB of images on first pull |
 | **Ollama running** on `http://127.0.0.1:11434` | Provides the embedding endpoint. `up` will *throw* if it's not reachable — `up` does **not** auto-install Ollama (system service requires sudo, out of scope for an npm package) | see install notes below |
 | **Embedding model** (`nomic-embed-text`, ~270 MB) | `up` **auto-pulls** this once Ollama is running — but the first pull is slow | managed by `up` |
@@ -426,8 +426,7 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
   cache is capped at `embeddingCacheMaxMB` (2048 MB by default; about 3 KB per 768-number
   vector, so ~650,000 vectors): past that, the least recently used go first.
   `"embeddingCache": false` (or `CODESEARCH_EMBEDDING_CACHE=0`) turns it off;
-  `codesearch index --no-cache` skips it for one run. It needs Node 22.13+ (`node:sqlite`);
-  older Node prints one notice and indexes without it.
+  `codesearch index --no-cache` skips it for one run. It uses Node's built-in `node:sqlite`.
 - **The watcher waits for git.** File events set one "rescan needed" flag. No run starts while
   the git dir has an `index.lock`, or until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been
   still for 3 s. If files change during a run, it stops at its next batch and rescans.
