@@ -5,6 +5,7 @@ import { spawnSync } from 'child_process';
 import { initCommand } from './init.js';
 import { runIndexer } from '../indexer.js';
 import { ensureCollection, getCollectionStats } from '../milvus.js';
+import { ModelMismatchError } from '../model.js';
 import { startServer } from '../search-server.js';
 import { startWatcher } from '../watcher.js';
 import { CONFIG } from '../config.js';
@@ -115,7 +116,9 @@ async function waitForMilvus(timeoutMs = 90000): Promise<void> {
       try {
         await ensureCollection();
         return;
-      } catch {
+      } catch (err) {
+        // A model mismatch is a real answer, not "not ready yet".
+        if (err instanceof ModelMismatchError) throw err;
         // Milvus gRPC not ready yet, keep polling
       }
     }

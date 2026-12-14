@@ -7,7 +7,7 @@
  *   - codebase_semantic_search — query the index by meaning
  *   - codebase_read_file      — fetch a file slice by line range (sed -n 'A,Bp')
  *   - codebase_clip           — fetch a clip by short numeric id (from search)
- *   - codebase_stats          — chunk count and collection name
+ *   - codebase_stats          — chunk count, collection name, and the model + prefixes the collection was built with
  *
  * Transport: stdio. The agent runtime spawns this process on demand and
  * exchanges JSON-RPC over stdin/stdout. No port, no daemon.
@@ -19,8 +19,9 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { ensureCollection, getCollectionStats } from './milvus.js';
-import { CONFIG } from './config.js';
+import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
+import { compareSettings } from './model.js';
+import { CONFIG, configuredModel } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice } from './read-clip.js';
 import { version } from './version.js';
@@ -348,11 +349,13 @@ export function createMcpServer(): McpServer {
 
   server.tool(
     'codebase_stats',
-    'Return stats about the semantic search index: total chunk count, collection name, and embedding model. Useful to confirm the indexer has caught up before searching.',
+    'Return stats about the semantic search index: total chunk count, collection name, and the embedding model and prefixes the collection was built with. Useful to confirm the indexer has caught up before searching.',
     {},
     async () => {
       try {
         const stats = await getCollectionStats();
+        const recorded = await getRecordedModel();
+        const configured = configuredModel();
         return {
           content: [
             {
@@ -361,8 +364,13 @@ export function createMcpServer(): McpServer {
                 {
                   collection: CONFIG.collectionName,
                   chunkCount: stats.count,
-                  embeddingModel: CONFIG.embeddingModel,
-                  embeddingDimensions: CONFIG.embeddingDimensions,
+                  // What the collection was built with: the settings searches must use.
+                  embeddingModel: recorded.settings.embeddingModel,
+                  embeddingDimensions: recorded.settings.embeddingDimensions,
+                  documentPrefix: recorded.settings.documentPrefix,
+                  queryPrefix: recorded.settings.queryPrefix,
+                  modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
+                  configMatches: compareSettings(recorded.settings, configured).length === 0,
                 },
                 null,
                 2,

@@ -11,7 +11,7 @@ Code, GitHub Copilot Chat, OpenCode, Codex) or human can query it by
 meaning rather than by literal text match.
 
 - **Vector DB:** Milvus Standalone (Docker)
-- **Embeddings:** Ollama `nomic-embed-text` (768-dim, local, fast)
+- **Embeddings:** Ollama, `nomic-embed-text` by default (768-dim, local, fast). `embeddinggemma` ranks code better; see [Embedding model and prefixes](#embedding-model-and-prefixes)
 - **Chunker:** AST-aware for TS/JS, heading-based for markdown, sliding window for the rest
 - **Interfaces:** stdio **MCP server** (for agents, **preferred**) + HTTP API (for humans / curl debugging)
 - **Live updates:** chokidar file watcher with debounced incremental reindex
@@ -88,7 +88,7 @@ After registration, the agent has four new tools:
 | `codebase_semantic_search` | Ranked code chunks matching a natural-language query             |
 | `codebase_clip`            | Full text of a chunk by its short numeric `id` (single or batch) |
 | `codebase_read_file`       | File slice by line range (`sed -n 'A,Bp'` semantics)             |
-| `codebase_stats`           | Chunk count, collection name, embedding model                    |
+| `codebase_stats`           | Chunk count, collection name, and the embedding model and prefixes the collection was built with |
 
 > **If `up` fails on first run,** it's almost always a missing dep. Run
 > `npx codesearch doctor` and follow the fix it prints — usually "Ollama
@@ -283,7 +283,7 @@ Spawns a stdio MCP server (or, with `--http`, one shared HTTP server; see below)
   (1-indexed inclusive). 500 lines per call, 25 MB file cap. Use it to
   expand the context around a hit returned by `codebase_semantic_search`
   without re-loading the whole file.
-- `codebase_stats` — chunk count, collection name, embedding model, embedding dimensions.
+- `codebase_stats` — chunk count, collection name, and the embedding model, prefixes and dimensions the collection was built with (`modelRecordedBy`: `collection`, or `assumed` for a pre-0.5 collection), plus `configMatches`.
 
 ### One shared server for every session (`mcp --http`)
 
@@ -371,7 +371,8 @@ instead of `N × 200`.
 
 All config is overridable via `.codesearchrc.json` or env vars
 (`OLLAMA_HOST`, `MILVUS_HOST`, `MILVUS_PORT`, `EMBEDDING_MODEL`,
-`SEARCH_PORT`).
+`EMBEDDING_DIMENSIONS`, `EMBEDDING_DOCUMENT_PREFIX`, `EMBEDDING_QUERY_PREFIX`,
+`SEARCH_PORT`, `MCP_PORT`).
 
 `searchIgnore` lists path patterns searches leave out unless a request passes `ignore`
 (see "`ignore` — leave paths out of a search"). Default `[]`: search everything.
@@ -407,6 +408,70 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
 - **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
   once and writes the new per-collection file. The old file is left as it is. A ledger whose
   collection is empty is ignored, so a new collection is always fully indexed.
+
+### Embedding model and prefixes
+
+Three settings decide how text becomes vectors. Each can be set in `.codesearchrc.json` or
+by an env var, and the env var wins:
+
+| Setting | Env var | Default |
+|---|---|---|
+| `embeddingModel` | `EMBEDDING_MODEL` | `nomic-embed-text` |
+| `documentPrefix` | `EMBEDDING_DOCUMENT_PREFIX` | depends on the model (below) |
+| `queryPrefix` | `EMBEDDING_QUERY_PREFIX` | depends on the model (below) |
+| `embeddingDimensions` | `EMBEDDING_DIMENSIONS` | `768` |
+
+Each model was trained to expect its own *prefix* (also called a prompt) in front of every
+chunk and every query. If you leave the prefixes unset, the model's own are used:
+
+| Model | `documentPrefix` | `queryPrefix` |
+|---|---|---|
+| `nomic-embed-text` | `search_document: ` | `search_query: ` |
+| `embeddinggemma` | `title: none \| text: ` | `task: code retrieval \| query: ` |
+| anything else | none | none |
+
+An empty string (`"documentPrefix": ""`) means no prefix.
+
+**`embeddinggemma` finds the right code more often.** On 2026-12-14 the two models were
+compared on 5,567 chunks of a real TypeScript repository, using 26 queries that each have
+one known right answer:
+
+| Setup | MRR@10 | R@1 | R@5 | R@10 |
+|---|---|---|---|---|
+| `nomic-embed-text` | 0.505 | 0.38 | 0.58 | 0.77 |
+| `embeddinggemma`, no prefixes | 0.633 | 0.54 | 0.77 | 0.85 |
+| `embeddinggemma`, with the prefixes above | **0.728** | **0.58** | **0.92** | **0.92** |
+
+MRR@10 is the mean reciprocal rank: 1.0 means the right chunk always came first. R@k is how
+often the right chunk was in the top k. `nomic-embed-text` stays the default so an upgrade
+changes nothing.
+
+**The settings are recorded on the collection.** A new collection stores its model,
+prefixes and dimensions (as collection properties, and as JSON in its description). `index`,
+`watch`, `serve`, `mcp`, and every search refuse to run when the configuration doesn't
+match, and the error names each difference. Both models make 768-dim vectors, so without
+this check a mismatch would return junk without any error. A collection created before 0.5.0
+records nothing and is taken to be `nomic-embed-text` with the old prefixes. `codesearch
+status`, `codebase_stats` and `GET /stats` show what the collection was built with.
+
+**To switch models,** build a new collection beside the old one and switch over when it's
+ready:
+
+```jsonc
+// .codesearchrc.json
+{ "embeddingModel": "embeddinggemma", "collectionName": "myproject_chunks_gemma" }
+```
+
+```bash
+ollama pull embeddinggemma
+npx codesearch index          # fills the new collection; the old one keeps serving
+```
+
+Or rebuild in place with `codesearch index --full` (search is empty until it finishes).
+
+Embedding requests go to Ollama's `/api/embed`, one request per batch of about 20 chunks,
+with `truncate: true`. Each chunk is cut to its first 3,500 characters before its prefix is
+added.
 
 ### The underlying subcommands
 
