@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
 ### Fixed
 - **`npm install codebase-semantic-search` no longer hangs** (#21). `tree-sitter-cpp` pulled in the
   newest `tree-sitter-c`, which wants `tree-sitter` ^0.22 while `tree-sitter-cpp` and this package
