@@ -27,7 +27,7 @@ import { doctorCommand } from './commands/doctor.js';
 import { upCommand } from './commands/up.js';
 import { downCommand } from './commands/down.js';
 import { trackCommand, untrackCommand } from './commands/track.js';
-import { cacheStatsCommand, cachePruneCommand, cacheClearCommand } from './commands/cache.js';
+import { cacheStatsCommand, cachePruneCommand, cacheClearCommand, cacheSeedCommand } from './commands/cache.js';
 import { version } from './version.js';
 import { nodeSupported, unsupportedNodeMessage } from './node-version.js';
 
@@ -134,6 +134,8 @@ program
 program
   .command('status')
   .description('Show collection stats, chunk count, and current config')
+  .option('--verify', 'check the collection, the ledger and the files agree; exits 1 on drift')
+  .option('--fix', 'with --verify: repair drift (remove orphaned rows, re-index drifted files)')
   .action(statusCommand);
 
 program
@@ -166,6 +168,10 @@ cache
   .description('Remove the least recently used vectors until the cache fits a size, and shrink the file')
   .option('--max-mb <n>', 'size to prune to, in MB (default: embeddingCacheMaxMB, 2048)', (v) => Number(v))
   .action(cachePruneCommand);
+cache
+  .command('seed')
+  .description('Copy the vectors already in the collection into the cache, so a rebuild (index --full) embeds nothing it has')
+  .action(cacheSeedCommand);
 cache.command('clear').description('Remove every vector from this collection\'s cache').action(cacheClearCommand);
 
 program.parseAsync().catch((err) => {

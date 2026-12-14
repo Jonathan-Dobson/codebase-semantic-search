@@ -1,9 +1,12 @@
 import { ensureCollection, getCollectionStats, getRecordedModel } from '../milvus.js';
 import { CONFIG, configuredModel } from '../config.js';
 import { compareSettings, ModelMismatchError } from '../model.js';
-import { describeTracking, readTrack, pauseReason } from '../track.js';
+import { describeTracking, readTrack, pauseReason, recordIndexedCommit } from '../track.js';
+import { verifyIndex, formatReport, fixDrift } from '../verify.js';
+import { headCommit } from '../git.js';
+import { LockHeldError } from '../lock.js';
 
-export async function statusCommand(): Promise<void> {
+export async function statusCommand(opts: { verify?: boolean; fix?: boolean } = {}): Promise<void> {
   console.log('=== Codebase Semantic Search — status ===\n');
 
   console.log('Configuration:');
@@ -60,4 +63,34 @@ export async function statusCommand(): Promise<void> {
     process.exit(1);
   }
   if (mismatch) process.exit(1);
+  if (opts.verify || opts.fix) await verifySection(!!opts.fix);
+}
+
+async function verifySection(fix: boolean): Promise<void> {
+  console.log('');
+  const report = await verifyIndex();
+  console.log(formatReport(report));
+  if (!report.drift) return;
+  if (!fix) process.exit(1);
+  const t = readTrack();
+  const pause = t ? pauseReason(t.branch) : null;
+  if (t && pause) {
+    console.error(`\nNot fixing: collection "${CONFIG.collectionName}" tracks ${t.branch}, but ${pause}. Check out ${t.branch} first.`);
+    process.exit(1);
+  }
+  console.log('\nFixing: removing orphaned rows of deleted files, then re-indexing the drifted files...');
+  try {
+    const commit = headCommit(CONFIG.workspaceRoot);
+    const result = await fixDrift(report);
+    if (t && !result.stopped) recordIndexedCommit(commit);
+  } catch (err) {
+    if (err instanceof LockHeldError) {
+      console.error(`codesearch status --fix: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+  const after = await verifyIndex();
+  console.log('\n' + formatReport(after));
+  if (after.drift) process.exit(1);
 }

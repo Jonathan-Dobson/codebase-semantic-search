@@ -66,6 +66,7 @@ export class EmbedCache {
   private getStmt: Stmt;
   private putStmt: Stmt;
   private touchStmt: Stmt;
+  private addStmt: Stmt;
 
   constructor(private db: Db, readonly file: string) {
     db.exec(`
@@ -86,6 +87,9 @@ export class EmbedCache {
       'INSERT OR REPLACE INTO vectors (key, model, dimensions, vector, last_used) VALUES (?, ?, ?, ?, ?)',
     );
     this.touchStmt = db.prepare('UPDATE vectors SET last_used = ? WHERE key = ?');
+    this.addStmt = db.prepare(
+      'INSERT OR IGNORE INTO vectors (key, model, dimensions, vector, last_used) VALUES (?, ?, ?, ?, ?)',
+    );
   }
 
   /**
@@ -115,15 +119,19 @@ export class EmbedCache {
     return n;
   }
 
-  /** Store vectors; a null vector (the embed failed) is skipped. */
-  putMany(s: CacheSettings, texts: string[], vectors: (number[] | null)[]): void {
+  /**
+   * Store vectors; a null vector (the embed failed) is skipped. `onlyNew` keeps a vector the
+   * cache already has (seeding from the collection must not replace fresher ones).
+   */
+  putMany(s: CacheSettings, texts: string[], vectors: (number[] | null)[], opts: { onlyNew?: boolean } = {}): void {
+    const stmt = opts.onlyNew ? this.addStmt : this.putStmt;
     const now = Date.now();
     const model = normModel(s.embeddingModel);
     this.tx(() => {
       texts.forEach((t, i) => {
         const v = vectors[i];
         if (!Array.isArray(v) || v.length === 0) return;
-        this.putStmt.run(cacheKey(s, t), model, v.length, encode(v), now);
+        stmt.run(cacheKey(s, t), model, v.length, encode(v), now);
       });
     });
   }

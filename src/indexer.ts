@@ -15,6 +15,9 @@
  *   5. Save the ledger after every batch (temp file + rename), so an interrupted run resumes.
  *   6. Between batches, stop if the caller says the tree has moved on (the watcher does).
  *
+ * Each row records its file's content hash (`file_hash`, collections from 0.8.0), so the
+ * collection is the record of what's indexed: a missing ledger is rebuilt from it.
+ *
  * Every chunk is looked up in the embedding cache (embed-cache.ts) first; only text the cache
  * hasn't seen with this model and prefix is sent to the model, and its vectors are cached.
  */
@@ -42,6 +45,8 @@ import {
   dropCollection,
   countRows,
   getCollectionStats,
+  hasFileHashField,
+  fileRecords,
 } from './milvus.js';
 import { acquireLock } from './lock.js';
 import { openEmbedCache, type EmbedCache, type CacheSettings } from './embed-cache.js';
@@ -55,9 +60,14 @@ export interface IndexStore {
   drop(): Promise<void>;
   count(): Promise<number>;
   idsForFile(filePath: string): Promise<string[]>;
-  upsert(chunks: Chunk[], embeddings: number[][]): Promise<void>;
+  /** Store chunks; `fileHash` is the content hash of the file they came from. */
+  upsert(chunks: Chunk[], embeddings: number[][], fileHash?: string): Promise<void>;
   deleteIds(ids: string[]): Promise<void>;
   deleteFiles(filePaths: string[]): Promise<void>;
+  /** Whether rows record their file's hash (collections made before 0.8.0 don't). */
+  hasFileHash(): Promise<boolean>;
+  /** Every file with chunks in the collection, and the distinct file hashes of those chunks. */
+  fileRecords(): Promise<Map<string, (string | null)[]>>;
 }
 
 export const milvusStore: IndexStore = {
@@ -68,6 +78,8 @@ export const milvusStore: IndexStore = {
   upsert: upsertChunks,
   deleteIds: deleteByIds,
   deleteFiles: deleteByFilePaths,
+  hasFileHash: hasFileHashField,
+  fileRecords,
 };
 
 export type EmbedFn = (texts: string[]) => Promise<(number[] | null)[]>;
@@ -213,6 +225,14 @@ async function indexWith(opts: IndexOptions, cache: EmbedCache | null): Promise<
     if (!full && Object.keys(state.files).length > 0 && (await store.count()) === 0) {
       log('  The collection is empty, so the ledger is out of date: indexing everything.');
       state = emptyState();
+    } else if (!full && Object.keys(state.files).length === 0) {
+      // No ledger (deleted, corrupt, or a new worktree's first run): the collection says what's
+      // indexed. Each file is then hashed once and matched against its rows' hash.
+      const rebuilt = await ledgerFromCollection(store);
+      if (rebuilt) {
+        state = rebuilt;
+        log(`  No ledger: rebuilt it from the collection (${Object.keys(rebuilt.files).length} files).`);
+      }
     }
   }
 
@@ -275,7 +295,7 @@ async function indexWith(opts: IndexOptions, cache: EmbedCache | null): Promise<
         if (!opts.quiet) console.warn(`${prefix}  embedding failed for part of ${item.file.relativePath}; kept its previous chunks.`);
         continue;
       }
-      await replaceFile(store, item.file.relativePath, item.chunks, vecs as number[][]);
+      await replaceFile(store, item.file.relativePath, item.chunks, vecs as number[][], item.hash);
       state.files[item.file.relativePath] = { hash: item.hash, mtimeMs: item.file.mtimeMs, size: item.file.size };
       result.filesIndexed++;
       result.chunksStored += item.chunks.length;
@@ -358,9 +378,32 @@ function takeBatch(queue: ChangedFile[], result: IndexResult, log: (m: string) =
  * delete whichever old ids the new version didn't reuse. Chunk ids are hash(path:startLine),
  * so an unmoved chunk is overwritten in place and a moved one is removed afterwards.
  */
-export async function replaceFile(store: IndexStore, filePath: string, chunks: Chunk[], embeddings: number[][]): Promise<void> {
+export async function replaceFile(
+  store: IndexStore,
+  filePath: string,
+  chunks: Chunk[],
+  embeddings: number[][],
+  fileHash?: string,
+): Promise<void> {
   const oldIds = await store.idsForFile(filePath);
-  if (chunks.length > 0) await store.upsert(chunks, embeddings);
+  if (chunks.length > 0) await store.upsert(chunks, embeddings, fileHash);
   const keep = new Set(chunks.map((c) => c.id));
   await store.deleteIds(oldIds.filter((id) => !keep.has(id)));
+}
+
+/**
+ * A ledger rebuilt from the collection's rows: each file's hash, with mtime and size unknown
+ * (so the next scan hashes every file once and matches it). Null when the collection is empty
+ * or its rows don't record hashes (made before 0.8.0), or when a file's rows carry mixed or
+ * missing hashes (that file is left out, so it is indexed again).
+ */
+export async function ledgerFromCollection(store: IndexStore): Promise<IndexState | null> {
+  if (!(await store.hasFileHash().catch(() => false))) return null;
+  const records = await store.fileRecords();
+  if (records.size === 0) return null;
+  const state = emptyState();
+  for (const [p, hashes] of records) {
+    if (hashes.length === 1 && hashes[0]) state.files[p] = { hash: hashes[0], mtimeMs: -1, size: -1 };
+  }
+  return state;
 }

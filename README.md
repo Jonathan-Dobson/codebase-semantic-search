@@ -375,11 +375,14 @@ instead of `N × 200`.
 | `codesearch cache stats` | Where the embedding cache is, how many vectors it holds, for which models |
 | `codesearch cache prune [--max-mb N]` | Drop the least recently used vectors until the cache fits N MB (default `embeddingCacheMaxMB`), and shrink the file |
 | `codesearch cache clear` | Empty this collection's embedding cache |
+| `codesearch cache seed` | Copy the vectors already in the collection into the cache, so a rebuild embeds nothing it has |
 | `codesearch serve` | HTTP search server on `:7700` (humans / curl fallback) |
 | `codesearch watch` | File watcher only (no HTTP) |
 | `codesearch serve:watch` | HTTP server + watcher in one process |
 | `codesearch mcp` | stdio MCP server (spawned automatically by agent runtimes; rarely run manually) |
 | `codesearch status` | Show collection stats and current config |
+| `codesearch status --verify` | Check that the collection, the ledger and the files agree; lists any drift and exits 1 if there is some |
+| `codesearch status --verify --fix` | Repair drift: remove chunks of deleted files, re-index the drifted files |
 
 All config is overridable via `.codesearchrc.json` or env vars
 (`OLLAMA_HOST`, `MILVUS_HOST`, `MILVUS_PORT`, `EMBEDDING_MODEL`,
@@ -450,6 +453,23 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
   `codesearch status`, `GET /stats` and `codebase_stats` show both (`trackedBranch`,
   `indexedCommit`, `indexedAt`, and `trackingPaused` with the reason while paused).
   `codesearch untrack` stops it.
+- **The collection is the record.** Every chunk stores the content hash of the file it came
+  from (`file_hash`, in collections created by 0.8.0 or later). If the ledger is lost (deleted,
+  corrupt, or a new worktree), the next run rebuilds it from the collection and hashes each
+  file once to confirm it: nothing is embedded again.
+- **Checking for drift:** `codesearch status --verify` compares the collection, the ledger and
+  the files. It reports files the ledger lists but the collection has no chunks for (*missing*),
+  chunks for files the ledger doesn't list (*orphaned*, which normal runs never remove), and,
+  with `file_hash`, chunks from a different version than the ledger says (*mismatched*) or from
+  more than one version (*mixed*). Files edited since the last run are shown as pending, not
+  drift. It exits 1 on drift; `--fix` removes orphaned chunks of deleted files and re-indexes
+  the drifted ones.
+- **Adding `file_hash` to an older collection:** Milvus 2.5 can't add a field to an existing
+  collection, so rebuild it. `codesearch cache seed` first copies every vector already in the
+  collection into the embedding cache; `codesearch index --full` then rebuilds it with the new
+  field from the cache, embedding only chunks longer than the 16,000 characters the collection
+  keeps. Search is empty while the rebuild runs. Until then, `--verify` compares paths only and
+  a lost ledger means a full re-index.
 - **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
   once and writes the new per-collection file. The old file is left as it is. A ledger whose
   collection is empty is ignored, so a new collection is always fully indexed.
@@ -1017,6 +1037,7 @@ codebase-semantic-search/
 │   ├── watcher.ts           # Chokidar file watcher (waits for git, one rescan flag)
 │   ├── lock.ts              # one writer per collection
 │   ├── track.ts             # the tracked branch: state, pause check, cost estimate
+│   ├── verify.ts            # status --verify: drift between collection, ledger, files; cache seed
 │   ├── git.ts               # git dir, HEAD, operations in progress, branch trees
 │   ├── embed-cache.ts       # SQLite cache of vectors already computed
 │   ├── mcp-server.ts        # stdio MCP server (preferred for agents)

@@ -19,6 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The filter for Node 22's `node:sqlite` ExperimentalWarning (#16) is removed: Node 24
   doesn't print that warning.
 
+### Added
+- **The collection is the record of what's indexed** (issue #9, proposal 3). New collections
+  have a `file_hash` field: every chunk stores the content hash of the file it came from. A lost
+  ledger is rebuilt from the collection on the next run (each file is hashed once to confirm
+  it, and nothing is embedded again).
+- **`codesearch status --verify`** checks that the collection, the ledger and the files agree.
+  It reports drift: *missing* files (in the ledger, no chunks), *orphaned* chunks (for files the
+  ledger doesn't list, which normal runs never remove), and, with `file_hash`, *mismatched* and
+  *mixed* versions. Files edited since the last run are reported as pending, not drift. It exits
+  1 on drift. `--fix` removes orphaned chunks of deleted files and re-indexes the drifted ones.
+  An empty file has no chunks, and that isn't drift.
+- **`codesearch cache seed`** copies the vectors already in the collection into the embedding
+  cache (keeping any vector the cache already has). With it, `index --full` rebuilds an older
+  collection with `file_hash` without re-embedding.
+
+### Notes
+- Milvus 2.5 can't add a field to an existing collection. A collection made before 0.8.0 keeps
+  working: rows are written without `file_hash`, `--verify` compares paths only, and a lost
+  ledger still means a full re-index. To upgrade one, run `codesearch cache seed`, then
+  `codesearch index --full`.
+
 ### Fixed
 - No more `ExperimentalWarning: SQLite is an experimental feature` on every run under Node 22
   (Node 24 doesn't print it). The embedding cache drops that one warning while it loads
