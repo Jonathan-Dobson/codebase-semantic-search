@@ -19,6 +19,9 @@ Per agent memory rule "Multi-remote repos: verify before push": always
 `git push <remote> <ref>` explicitly. Do not rely on `git push` alone —
 `origin` is the local mirror, `github` is the real remote.
 
+## Glossary
+Terms are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md). Add any new term there in the same change.
+
 ## Project layout
 ```
 150-codebase-semantic-search/

@@ -1,4 +1,5 @@
 import { runIndexer } from '../indexer.js';
+import { LockHeldError } from '../lock.js';
 
 interface IndexOptions {
   full?: boolean;
@@ -6,8 +7,17 @@ interface IndexOptions {
 }
 
 export async function indexCommand(opts: IndexOptions): Promise<void> {
-  await runIndexer({
-    full: opts.full,
-    dryRun: opts.dryRun,
-  });
+  try {
+    await runIndexer({
+      full: opts.full,
+      dryRun: opts.dryRun,
+    });
+  } catch (err) {
+    if (err instanceof LockHeldError) {
+      // Not a crash: another indexer owns this collection. Say so plainly and embed nothing.
+      console.error(`codesearch index: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
 }

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -86,8 +87,30 @@ const DEFAULTS = {
 
 export type Config = typeof DEFAULTS & {
   workspaceRoot: string;
+  /** This collection's ledger: `.search-index-state.<collectionName>.json` at the project root. */
   stateFile: string;
+  /** The pre-0.5 ledger, shared by every collection. Read once as a migration, never written. */
+  legacyStateFile: string;
+  /** Where the single-writer lock for this collection lives (see lock.ts). */
+  lockFile: string;
 };
+
+/** Ledger file name for a collection. Milvus collection names are [A-Za-z0-9_] already. */
+export function stateFileName(collectionName: string): string {
+  return `.search-index-state.${collectionName.replace(/[^A-Za-z0-9_-]/g, '_')}.json`;
+}
+
+/**
+ * The lock is keyed by Milvus address + collection, not by project root: every worktree of a
+ * project writes to the same collection, so they must share one lock. CODESEARCH_LOCK_DIR
+ * overrides the folder (tests use it).
+ */
+function lockFilePath(milvusHost: string, milvusPort: number, collectionName: string): string {
+  const dir = process.env.CODESEARCH_LOCK_DIR
+    || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'codesearch', 'locks');
+  const key = `${milvusHost}_${milvusPort}_${collectionName}`.replace(/[^A-Za-z0-9_.-]/g, '_');
+  return path.join(dir, `${key}.lock`);
+}
 
 function loadRcFile(projectRoot: string): Partial<Config> {
   const rcPath = path.join(projectRoot, '.codesearchrc.json');
@@ -111,13 +134,21 @@ function buildConfig(): Config {
   // `npm install` of this package would otherwise wipe the indexer's
   // mtime ledger and silently degrade incremental mode to a full reindex.
   // See 0.2.4 fix: root-scoped state survives reinstalls.
-  const stateFile = path.join(projectRoot, '.search-index-state.json');
+  // One ledger per collection (0.5.0): two collections built from one project (say, one per
+  // embedding model) must not share a record of what is indexed.
+  const collectionName = rc.collectionName ?? DEFAULTS.collectionName;
+  const stateFile = path.join(projectRoot, stateFileName(collectionName));
+  const legacyStateFile = path.join(projectRoot, '.search-index-state.json');
+  const milvusHost = env.MILVUS_HOST || rc.milvusHost || DEFAULTS.milvusHost;
+  const milvusPort = parseInt(env.MILVUS_PORT || String(rc.milvusPort ?? DEFAULTS.milvusPort), 10);
 
   return {
     ...DEFAULTS,
     ...rc,
     workspaceRoot,
     stateFile,
+    legacyStateFile,
+    lockFile: lockFilePath(milvusHost, milvusPort, collectionName),
     ollamaHost: env.OLLAMA_HOST || rc.ollamaHost || DEFAULTS.ollamaHost,
     embeddingModel:
       env.EMBEDDING_MODEL || rc.embeddingModel || DEFAULTS.embeddingModel,

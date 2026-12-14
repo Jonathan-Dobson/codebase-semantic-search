@@ -23,6 +23,8 @@ meaning rather than by literal text match.
 > normal tool calls. The HTTP API is a fallback for humans only; agents
 > should not shell out to `curl`.
 
+Terms used in this README and the code are defined in the [glossary](docs/GLOSSARY.md).
+
 ## Quickstart
 
 ```bash
@@ -235,7 +237,7 @@ clean process boundaries.
 │         └───────────────┼───────────────────┘           │
 │                         ▼                                │
 │         ┌────────────────────────────┐                   │
-│         │  Indexer (mtime-diff)      │                   │
+│         │  Indexer (content hashes)  │                   │
 │         └─────────┬──────────────────┘                   │
 │                   ▼                                      │
 │         ┌────────────────────────────┐                   │
@@ -377,6 +379,34 @@ All config is overridable via `.codesearchrc.json` or env vars
 `indexDirs` entries are paths relative to the project root and may name a directory
 (indexed recursively, honouring the root `.gitignore` and `excludePatterns`) or a single
 file — useful for top-level docs such as `README.md` or `AGENTS.md`.
+
+### How indexing keeps up
+
+Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
+
+- **Changes are found by contents.** The indexer keeps a ledger,
+  `.search-index-state.<collectionName>.json` at the project root (one per collection),
+  holding each indexed file's SHA-256 content hash, mtime and size. If mtime and size still
+  match, the file is skipped without being read. If they don't, it is hashed. A file whose
+  contents are unchanged isn't embedded again, so `git checkout other && git checkout -`
+  embeds nothing.
+- **Progress is saved after every batch.** The ledger is written to a temp file and renamed
+  into place after each embed batch, so a killed `index` or watcher run resumes where it
+  stopped.
+- **Files are replaced one at a time.** A changed file's new chunks are written first, then
+  its old ones are deleted, so a search never finds the file missing while a long reindex
+  runs.
+- **One writer per collection.** `index` takes a lock for its run. `watch`, `serve:watch` and
+  `up` hold it while they run. A second writer exits with a message naming the holder. The
+  lock is `~/.local/state/codesearch/locks/<milvusHost>_<milvusPort>_<collection>.lock`
+  (`$XDG_STATE_HOME` and `CODESEARCH_LOCK_DIR` move it), so every worktree of a project
+  shares it. A lock whose process has gone is removed.
+- **The watcher waits for git.** File events set one "rescan needed" flag. No run starts while
+  the git dir has an `index.lock`, or until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been
+  still for 3 s. If files change during a run, it stops at its next batch and rescans.
+- **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
+  once and writes the new per-collection file. The old file is left as it is. A ledger whose
+  collection is empty is ignored, so a new collection is always fully indexed.
 
 ### The underlying subcommands
 
@@ -869,12 +899,13 @@ codebase-semantic-search/
 ├── src/
 │   ├── cli.ts               # entry: commander dispatch
 │   ├── config.ts            # loads .codesearchrc.json + env
-│   ├── walker.ts            # file system walker + mtime diff
+│   ├── walker.ts            # file system walker + ledger + content-hash diff
 │   ├── chunker.ts           # AST-aware chunker (ts-morph for TS/JS, tree-sitter for C++)
 │   ├── embedder.ts          # Ollama client
 │   ├── milvus.ts            # Milvus client (create/upsert/search/delete)
 │   ├── search-server.ts     # Express HTTP API (humans / curl fallback)
-│   ├── watcher.ts           # Chokidar file watcher
+│   ├── watcher.ts           # Chokidar file watcher (waits for git, one rescan flag)
+│   ├── lock.ts              # one writer per collection
 │   ├── mcp-server.ts        # stdio MCP server (preferred for agents)
 │   ├── indexer.ts           # reindex library (used by index + watch)
 │   ├── clip-store.ts        # in-memory store of clip refs (FIFO evict)

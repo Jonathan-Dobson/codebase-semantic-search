@@ -17,6 +17,14 @@ export interface Chunk {
   lastModified: string;
 }
 
+/**
+ * The file's text. The indexer reads and hashes each file just before its batch and hands the
+ * text over in `file.content`, so the chunks embedded are exactly the version it hashed.
+ */
+function readContent(file: FileEntry): string {
+  return file.content ?? fs.readFileSync(file.absolutePath, 'utf-8');
+}
+
 function hashId(filePath: string, startLine: number): string {
   // Simple hash for chunk ID
   const str = `${filePath}:${startLine}`;
@@ -82,7 +90,7 @@ export function chunkByLines(content: string, maxTokens: number, overlap: number
 }
 
 function chunkTypeScript(file: FileEntry): Chunk[] {
-  const content = fs.readFileSync(file.absolutePath, 'utf-8');
+  const content = readContent(file);
   const chunks: Chunk[] = [];
 
   try {
@@ -223,7 +231,7 @@ function chunkTypeScript(file: FileEntry): Chunk[] {
 }
 
 function chunkMarkdown(file: FileEntry): Chunk[] {
-  const content = fs.readFileSync(file.absolutePath, 'utf-8');
+  const content = readContent(file);
   const lines = content.split('\n');
   const chunks: Chunk[] = [];
 
@@ -625,7 +633,7 @@ function cppReadBufferSize(content: string): number {
 }
 
 function chunkCpp(file: FileEntry): Chunk[] {
-  const content = fs.readFileSync(file.absolutePath, 'utf-8');
+  const content = readContent(file);
   const parser = loadCppParser();
   if (!parser) return chunkFallback(file, content);
 
@@ -743,7 +751,7 @@ function chunkCpp(file: FileEntry): Chunk[] {
  * same loop as any other.
  */
 function chunkMacro(file: FileEntry): Chunk[] {
-  const content = fs.readFileSync(file.absolutePath, 'utf-8');
+  const content = readContent(file);
   const lines = content.split('\n');
   const chunks: Chunk[] = [];
 
@@ -853,7 +861,7 @@ function chunkMacro(file: FileEntry): Chunk[] {
 }
 
 function chunkFallback(file: FileEntry, content?: string): Chunk[] {
-  const text = content || fs.readFileSync(file.absolutePath, 'utf-8');
+  const text = content || readContent(file);
   if (!text.trim()) return [];
 
   const subChunks = chunkByLines(text, CONFIG.maxChunkTokens, CONFIG.chunkOverlapLines);

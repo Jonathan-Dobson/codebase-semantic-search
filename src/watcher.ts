@@ -1,29 +1,48 @@
+/**
+ * File watcher: keeps the index in step with the working tree.
+ *
+ * Every file event sets one "rescan needed" flag; a run scans the whole tree, so one flag is
+ * enough however many events arrive. Runs are held back while git is busy: no run starts while
+ * the git dir has an `index.lock`, or until HEAD (and ORIG_HEAD/FETCH_HEAD) have been still for
+ * GIT_SETTLE_MS. If the flag is set again while a run is embedding, the run saves its progress
+ * and stops at its next batch, and a fresh scan follows once things settle.
+ */
 import chokidar, { type FSWatcher } from 'chokidar';
 import fs from 'fs';
 import path from 'path';
 import ignore from 'ignore';
 import { CONFIG } from './config.js';
-import {
-  walkFiles,
-  loadIndexState,
-  saveIndexState,
-  getChangedFiles,
-  pathsToClear,
-  type IndexState,
-} from './walker.js';
-import { chunkFile, type Chunk } from './chunker.js';
-import { embedBatch } from './embedder.js';
-import { ensureCollection, upsertChunks, deleteByFilePaths } from './milvus.js';
+import { STATE_FILE_PATTERN } from './walker.js';
+import { runIndexer, milvusStore, ollamaEmbed, type IndexStore, type EmbedFn, type IndexResult } from './indexer.js';
+import { acquireLock } from './lock.js';
 
 // After the last file event, wait this long before re-indexing. Lets bursts
 // of editor saves (which fire multiple events) collapse into a single run.
-const DEBOUNCE_MS = 1500;
+export const DEBOUNCE_MS = 1500;
+// After HEAD / ORIG_HEAD / FETCH_HEAD last moved, wait this long before a run may start.
+export const GIT_SETTLE_MS = 3000;
+// How often to look at the git dir.
+export const GIT_POLL_MS = 500;
 
-const EMBED_BATCH = 20;
+export interface WatcherOptions {
+  debounceMs?: number;
+  gitSettleMs?: number;
+  gitPollMs?: number;
+  store?: IndexStore;
+  embed?: EmbedFn;
+  /** No progress output from runs (tests). */
+  quiet?: boolean;
+  /** Called after every run (tests). */
+  onRun?: (result: IndexResult) => void;
+}
 
-let debounceTimer: NodeJS.Timeout | null = null;
-let inFlight = false;
-const pendingReasons: string[] = [];
+export interface WatcherHandle {
+  watcher: FSWatcher;
+  /** Stop watching and release the writer lock. Waits for an in-flight run to stop. */
+  close(): Promise<void>;
+  /** Resolves when no run is in flight or pending. */
+  idle(): Promise<void>;
+}
 
 function buildIgnoreMatcher() {
   const ig = ignore();
@@ -32,6 +51,7 @@ function buildIgnoreMatcher() {
     ig.add(fs.readFileSync(gitignorePath, 'utf-8'));
   }
   ig.add(CONFIG.excludePatterns);
+  ig.add(STATE_FILE_PATTERN);
 
   return (absolutePath: string): boolean => {
     const rel = path.relative(CONFIG.workspaceRoot, absolutePath);
@@ -46,102 +66,162 @@ function buildIgnoreMatcher() {
   };
 }
 
-async function runIncremental(reason: string): Promise<void> {
-  if (inFlight) {
-    pendingReasons.push(reason);
-    return;
+/**
+ * The git dir for the workspace: `.git` itself, or for a worktree (where `.git` is a file
+ * saying `gitdir: ...`) the worktree's own git dir, which is where its index.lock and HEAD live.
+ */
+export function findGitDir(start: string): string | null {
+  let dir = path.resolve(start);
+  while (true) {
+    const dotGit = path.join(dir, '.git');
+    try {
+      const st = fs.statSync(dotGit);
+      if (st.isDirectory()) return dotGit;
+      if (st.isFile()) {
+        const m = fs.readFileSync(dotGit, 'utf-8').match(/^gitdir:\s*(.+)\s*$/m);
+        if (m) return path.resolve(dir, m[1].trim());
+      }
+    } catch {
+      /* not here */
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
   }
-  inFlight = true;
-  const start = Date.now();
-  console.log(`\n[watch] ${reason} -> running incremental reindex...`);
+}
 
-  try {
-    const allFiles = await walkFiles();
-    const state = loadIndexState();
-    const { toIndex, toDelete } = getChangedFiles(allFiles, state);
+/** Watches the git dir by polling: is git mid-operation, and when did HEAD last move? */
+class GitActivity {
+  private lastMove = 0;
+  private sigs = new Map<string, string>();
+  private timer: NodeJS.Timeout | null = null;
 
-    if (toIndex.length === 0 && toDelete.length === 0) {
-      console.log('[watch] No actual changes detected. Skipping.');
-      return;
-    }
+  constructor(private gitDir: string | null, private settleMs: number, pollMs: number) {
+    if (!gitDir) return;
+    this.poll(true);
+    this.timer = setInterval(() => this.poll(false), pollMs);
+    this.timer.unref();
+  }
 
-    // Removed AND changed files — see pathsToClear.
-    const stale = pathsToClear({ toIndex, toDelete });
-    if (stale.length > 0) {
-      console.log(
-        `[watch] Deleting old chunks for ${stale.length} file(s) (${toDelete.length} removed)...`,
-      );
-      await deleteByFilePaths(stale);
-    }
-
-    const allChunks: Chunk[] = [];
-    for (const file of toIndex) {
+  private poll(initial: boolean) {
+    if (!this.gitDir) return;
+    for (const name of ['HEAD', 'ORIG_HEAD', 'FETCH_HEAD']) {
+      let sig = '';
       try {
-        allChunks.push(...chunkFile(file));
-      } catch (err: any) {
-        console.warn(
-          `[watch] chunking failed for ${file.relativePath}: ${err.message}`,
-        );
+        const st = fs.statSync(path.join(this.gitDir, name));
+        sig = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        /* absent */
       }
+      if (!initial && this.sigs.get(name) !== sig) this.lastMove = Date.now();
+      this.sigs.set(name, sig);
     }
-    console.log(
-      `[watch] Re-embedding ${allChunks.length} chunk(s) from ${toIndex.length} file(s)...`,
-    );
+    if (this.lockPresent()) this.lastMove = Date.now();
+  }
 
-    if (allChunks.length > 0) {
-      for (let i = 0; i < allChunks.length; i += EMBED_BATCH) {
-        const batch = allChunks.slice(i, i + EMBED_BATCH);
-        const embeddings = await embedBatch(
-          batch.map((c) => c.content),
-          EMBED_BATCH,
-        );
-        await upsertChunks(batch, embeddings);
-        const pct = Math.round(((i + batch.length) / allChunks.length) * 100);
-        process.stdout.write(
-          `\r[watch] progress: ${pct}% (${i + batch.length}/${allChunks.length})`,
-        );
-      }
-      process.stdout.write('\n');
-    }
+  private lockPresent(): boolean {
+    return !!this.gitDir && fs.existsSync(path.join(this.gitDir, 'index.lock'));
+  }
 
-    const fileHashes: Record<string, string> = {};
-    for (const f of allFiles) fileHashes[f.relativePath] = f.lastModified;
-    const newState: IndexState = {
-      lastIndexedAt: new Date().toISOString(),
-      fileHashes,
-    };
-    saveIndexState(newState);
+  /** Milliseconds until a run may start; 0 when git is idle and settled. */
+  waitMs(): number {
+    if (!this.gitDir) return 0;
+    this.poll(false);
+    if (this.lockPresent()) return this.settleMs;
+    return Math.max(0, this.lastMove + this.settleMs - Date.now());
+  }
 
-    const elapsed = ((Date.now() - start) / 1000).toFixed(1);
-    console.log(
-      `[watch] Done in ${elapsed}s (re-indexed ${toIndex.length}, removed ${toDelete.length}).`,
-    );
-  } catch (err: any) {
-    console.error(`[watch] reindex failed: ${err.message}`);
-  } finally {
-    inFlight = false;
-    if (pendingReasons.length > 0) {
-      const next = pendingReasons.shift()!;
-      setTimeout(() => {
-        void runIncremental(next);
-      }, 200);
-    }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
   }
 }
 
-function scheduleReindex(reason: string): void {
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
-    void runIncremental(reason);
-  }, DEBOUNCE_MS);
-}
+export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHandle> {
+  const debounceMs = opts.debounceMs ?? DEBOUNCE_MS;
+  const store = opts.store ?? milvusStore;
+  const embed = opts.embed ?? ollamaEmbed;
 
-export async function startWatcher(): Promise<FSWatcher> {
   console.log('[watch] Starting file watcher...');
   console.log(`[watch] Watching: ${CONFIG.indexDirs.join(', ')}`);
 
-  await ensureCollection();
+  // One writer per collection, for the life of this process.
+  const releaseLock = acquireLock('codesearch watch');
+
+  let rescanNeeded = false;
+  let running: Promise<void> | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  let closed = false;
+  let idleWaiters: (() => void)[] = [];
+
+  try {
+    await store.ensure();
+  } catch (err) {
+    releaseLock();
+    throw err;
+  }
+
+  const gitDir = findGitDir(CONFIG.workspaceRoot);
+  const git = new GitActivity(gitDir, opts.gitSettleMs ?? GIT_SETTLE_MS, opts.gitPollMs ?? GIT_POLL_MS);
+  if (gitDir) console.log(`[watch] Holding runs while git is busy (${gitDir}).`);
+
+  const settleIdle = () => {
+    if (!running && !timer && !rescanNeeded) {
+      const w = idleWaiters;
+      idleWaiters = [];
+      w.forEach((f) => f());
+    }
+  };
+
+  const schedule = (delay: number) => {
+    if (closed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(tick, delay);
+  };
+
+  const tick = () => {
+    timer = null;
+    if (closed || running || !rescanNeeded) {
+      settleIdle();
+      return; // a running run will reschedule itself when it ends
+    }
+    const wait = git.waitMs();
+    if (wait > 0) {
+      schedule(Math.min(wait, 1000));
+      return;
+    }
+    rescanNeeded = false;
+    running = runOnce().finally(() => {
+      running = null;
+      if (rescanNeeded) schedule(debounceMs);
+      settleIdle();
+    });
+  };
+
+  const runOnce = async () => {
+    const start = Date.now();
+    console.log('\n[watch] Changes detected -> running incremental reindex...');
+    try {
+      const result = await runIndexer({
+        prefix: '[watch] ',
+        store,
+        embed,
+        lockHeld: true,
+        quiet: opts.quiet,
+        shouldStop: () => rescanNeeded || closed,
+      });
+      opts.onRun?.(result);
+      const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+      if (result.stopped) console.log(`[watch] Run stopped after ${elapsed}s; rescanning once the tree settles.`);
+    } catch (err: any) {
+      console.error(`[watch] reindex failed: ${err.message}`);
+    }
+  };
+
+  const markDirty = () => {
+    rescanNeeded = true;
+    // While a run is in flight the flag stops it at its next batch; its finally reschedules.
+    if (!running) schedule(debounceMs);
+  };
 
   const watchPaths = CONFIG.indexDirs.map((d) =>
     path.join(CONFIG.workspaceRoot, d),
@@ -158,21 +238,20 @@ export async function startWatcher(): Promise<FSWatcher> {
     },
   });
 
+  const ready = new Promise<void>((resolve) => watcher.once('ready', () => resolve()));
+
   watcher
     .on('add', (p) => {
-      const rel = path.relative(CONFIG.workspaceRoot, p);
-      console.log(`[watch] + ${rel}`);
-      scheduleReindex('file added');
+      console.log(`[watch] + ${path.relative(CONFIG.workspaceRoot, p)}`);
+      markDirty();
     })
     .on('change', (p) => {
-      const rel = path.relative(CONFIG.workspaceRoot, p);
-      console.log(`[watch] ~ ${rel}`);
-      scheduleReindex('file changed');
+      console.log(`[watch] ~ ${path.relative(CONFIG.workspaceRoot, p)}`);
+      markDirty();
     })
     .on('unlink', (p) => {
-      const rel = path.relative(CONFIG.workspaceRoot, p);
-      console.log(`[watch] - ${rel}`);
-      scheduleReindex('file removed');
+      console.log(`[watch] - ${path.relative(CONFIG.workspaceRoot, p)}`);
+      markDirty();
     })
     .on('ready', () => {
       console.log(
@@ -183,5 +262,25 @@ export async function startWatcher(): Promise<FSWatcher> {
       console.error('[watch] error:', err);
     });
 
-  return watcher;
+  await ready;
+
+  return {
+    watcher,
+    idle: () =>
+      new Promise<void>((resolve) => {
+        idleWaiters.push(resolve);
+        settleIdle();
+      }),
+    close: async () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      git.stop();
+      await watcher.close();
+      if (running) await running;
+      releaseLock();
+      rescanNeeded = false;
+      settleIdle();
+    },
+  };
 }

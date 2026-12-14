@@ -138,6 +138,53 @@ export async function deleteByFilePaths(filePaths: string[]): Promise<void> {
   }
 }
 
+/** A string literal for a Milvus filter expression. */
+function quote(value: string): string {
+  return JSON.stringify(value);
+}
+
+/** Ids of every chunk stored for one file. Strong consistency so rows written moments ago count. */
+export async function idsForFile(filePath: string): Promise<string[]> {
+  const milvus = getMilvusClient();
+  const res = await milvus.query({
+    collection_name: CONFIG.collectionName,
+    filter: `file_path == ${quote(filePath)}`,
+    output_fields: ['id'],
+    consistency_level: 'Strong' as any,
+  });
+  return (res.data ?? []).map((r: any) => String(r.id));
+}
+
+export async function deleteByIds(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const milvus = getMilvusClient();
+  for (let i = 0; i < ids.length; i += 500) {
+    const slice = ids.slice(i, i + 500);
+    await milvus.delete({
+      collection_name: CONFIG.collectionName,
+      filter: `id in [${slice.map(quote).join(', ')}]`,
+    });
+  }
+}
+
+/** Exact row count (count(*) with strong consistency), falling back to the collection statistics. */
+export async function countRows(): Promise<number> {
+  const milvus = getMilvusClient();
+  try {
+    const res = await milvus.query({
+      collection_name: CONFIG.collectionName,
+      filter: '',
+      output_fields: ['count(*)'],
+      consistency_level: 'Strong' as any,
+    });
+    const n = Number((res.data?.[0] as any)?.['count(*)']);
+    if (Number.isFinite(n)) return n;
+  } catch {
+    /* older Milvus: use the statistics */
+  }
+  return (await getCollectionStats()).count;
+}
+
 export interface SearchResult {
   filePath: string;
   symbolName: string;
