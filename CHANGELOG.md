@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- No more `ExperimentalWarning: SQLite is an experimental feature` on every run under Node 22
+  (Node 24 doesn't print it). The embedding cache drops that one warning while it loads
+  `node:sqlite`. Every other warning still goes through.
+
 ## [0.7.0] - 2026-12-14
 
 ### Changed
