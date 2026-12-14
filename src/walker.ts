@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { createHash } from 'crypto';
 import path from 'path';
 import { glob } from 'glob';
 import ignore from 'ignore';
@@ -10,6 +11,11 @@ export interface FileEntry {
   language: string;
   module: string;
   lastModified: string;
+  /** stat mtime in whole milliseconds and size in bytes: the fast pre-check before hashing. */
+  mtimeMs: number;
+  size: number;
+  /** Set by the indexer once it has read the file for its batch (see chunker readContent). */
+  content?: string;
 }
 
 const LANGUAGE_MAP: Record<string, string> = {
@@ -91,6 +97,8 @@ export async function walkFiles(): Promise<FileEntry[]> {
 
   // Hard-coded exclusions
   ig.add(CONFIG.excludePatterns);
+  // The indexer's own ledgers, in case an indexDirs entry covers the project root.
+  ig.add(STATE_FILE_PATTERN);
 
   const files: FileEntry[] = [];
 
@@ -150,6 +158,8 @@ export async function walkFiles(): Promise<FileEntry[]> {
         language: detectLanguage(absolutePath),
         module: detectModule(relativePath),
         lastModified: stat.mtime.toISOString(),
+        mtimeMs: Math.floor(stat.mtimeMs),
+        size: stat.size,
       });
     }
   }
@@ -157,59 +167,137 @@ export async function walkFiles(): Promise<FileEntry[]> {
   return files;
 }
 
-export interface IndexState {
-  lastIndexedAt: string;
-  fileHashes: Record<string, string>; // relativePath -> mtime ISO
+/** Matches every ledger file (legacy and per-collection), so neither walker nor watcher indexes them. */
+export const STATE_FILE_PATTERN = '.search-index-state*.json';
+
+export function hashContent(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
 }
 
-export function loadIndexState(): IndexState | null {
-  if (!fs.existsSync(CONFIG.stateFile)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(CONFIG.stateFile, 'utf-8'));
-  } catch {
-    return null;
-  }
-}
-
-export function saveIndexState(state: IndexState): void {
-  fs.writeFileSync(CONFIG.stateFile, JSON.stringify(state, null, 2));
-}
-
-export function getChangedFiles(
-  files: FileEntry[],
-  state: IndexState | null,
-): {
-  toIndex: FileEntry[];
-  toDelete: string[]; // relativePaths no longer present
-} {
-  if (!state) return { toIndex: files, toDelete: [] };
-
-  const toIndex: FileEntry[] = [];
-  const currentPaths = new Set(files.map((f) => f.relativePath));
-
-  for (const file of files) {
-    const prevMtime = state.fileHashes[file.relativePath];
-    if (!prevMtime || prevMtime !== file.lastModified) {
-      toIndex.push(file);
-    }
-  }
-
-  const toDelete = Object.keys(state.fileHashes).filter(
-    (p) => !currentPaths.has(p),
-  );
-
-  return { toIndex, toDelete };
+/** What the ledger knows about one indexed file. */
+export interface FileRecord {
+  /** sha256 of the file's text when its chunks were embedded. '' = migrated from a pre-0.5 ledger. */
+  hash: string;
+  mtimeMs: number;
+  /** -1 = unknown (migrated from a pre-0.5 ledger). */
+  size: number;
 }
 
 /**
- * Every path whose existing chunks must be deleted before an incremental upsert: removed
- * files AND changed files. Chunk ids are hash(path:startLine), so an upsert only replaces a
- * chunk whose start line did not move — without clearing a changed file first, every edit
- * that shifts a chunk boundary leaves the old chunk in the collection forever.
+ * The ledger: which version of each file the collection holds. Saved after every embed batch,
+ * atomically, so an interrupted run resumes where it stopped.
  */
-export function pathsToClear(changes: {
-  toIndex: FileEntry[];
+export interface IndexState {
+  version: 2;
+  collectionName: string;
+  lastIndexedAt: string;
+  files: Record<string, FileRecord>;
+}
+
+interface LegacyIndexState {
+  lastIndexedAt?: string;
+  fileHashes?: Record<string, string>; // relativePath -> mtime ISO
+}
+
+export function emptyState(): IndexState {
+  return { version: 2, collectionName: CONFIG.collectionName, lastIndexedAt: '', files: {} };
+}
+
+/**
+ * Load this collection's ledger. When it doesn't exist yet, read the pre-0.5
+ * `.search-index-state.json` once as a migration: its mtimes stand in until each file is
+ * hashed. The legacy file is never written or removed (an older install may still use it).
+ */
+export function loadIndexState(): { state: IndexState; source: 'current' | 'legacy' | 'none' } {
+  if (fs.existsSync(CONFIG.stateFile)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(CONFIG.stateFile, 'utf-8'));
+      if (raw?.version === 2 && raw.files && typeof raw.files === 'object') {
+        return { state: { ...emptyState(), ...raw, collectionName: CONFIG.collectionName }, source: 'current' };
+      }
+    } catch {
+      /* corrupt: fall through and rebuild */
+    }
+  }
+  if (fs.existsSync(CONFIG.legacyStateFile)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(CONFIG.legacyStateFile, 'utf-8')) as LegacyIndexState;
+      const state = emptyState();
+      state.lastIndexedAt = raw.lastIndexedAt ?? '';
+      for (const [rel, iso] of Object.entries(raw.fileHashes ?? {})) {
+        const ms = Date.parse(iso);
+        if (Number.isFinite(ms)) state.files[rel] = { hash: '', mtimeMs: ms, size: -1 };
+      }
+      return { state, source: 'legacy' };
+    } catch {
+      /* unreadable: start empty */
+    }
+  }
+  return { state: emptyState(), source: 'none' };
+}
+
+/** Write the ledger to a temp file, then rename it over the old one: a crash never leaves half a file. */
+export function saveIndexState(state: IndexState): void {
+  const tmp = `${CONFIG.stateFile}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+  fs.renameSync(tmp, CONFIG.stateFile);
+}
+
+export interface ChangedFile {
+  file: FileEntry;
+  /** sha256 of the contents the scan saw. The indexer re-reads the file before its batch and skips it if this no longer matches. */
+  hash: string;
+}
+
+export interface Changes {
+  toIndex: ChangedFile[];
+  /** relativePaths in the ledger that no longer exist. */
   toDelete: string[];
-}): string[] {
-  return [...new Set([...changes.toDelete, ...changes.toIndex.map((f) => f.relativePath)])];
+  /** Files whose mtime/size moved but whose contents did not: new ledger records, nothing to embed. */
+  touched: Record<string, FileRecord>;
+  /** How many files the scan had to read and hash (mtime or size differed from the ledger). */
+  hashed: number;
+}
+
+/**
+ * Decide what to embed by file contents. mtime + size are only a fast pre-check: when both
+ * match the ledger the file is skipped unread; otherwise it is hashed and compared. A branch
+ * switch that rewrites files with the same contents therefore embeds nothing.
+ */
+export function getChangedFiles(
+  files: FileEntry[],
+  state: IndexState,
+  read: (file: FileEntry) => string = (f) => fs.readFileSync(f.absolutePath, 'utf-8'),
+): Changes {
+  const toIndex: ChangedFile[] = [];
+  const touched: Record<string, FileRecord> = {};
+  let hashed = 0;
+  const currentPaths = new Set(files.map((f) => f.relativePath));
+
+  for (const file of files) {
+    const rec = state.files[file.relativePath];
+    if (rec && rec.hash && rec.mtimeMs === file.mtimeMs && rec.size === file.size) continue;
+
+    let text: string;
+    try {
+      text = read(file);
+    } catch {
+      continue; // vanished or unreadable since the walk; the next scan sees it
+    }
+    hashed++;
+    const hash = hashContent(text);
+    const record = { hash, mtimeMs: file.mtimeMs, size: file.size };
+    // A migrated record holds the old ledger's ISO mtime (stat.mtime, which Node rounds), so
+    // compare it the way the old ledger did.
+    const legacyMatch = rec?.hash === '' && rec.mtimeMs === Date.parse(file.lastModified);
+    if (rec && (rec.hash === hash || legacyMatch)) {
+      // Same contents (or, for a migrated pre-0.5 record, same mtime as when it was indexed).
+      touched[file.relativePath] = record;
+    } else {
+      toIndex.push({ file, hash });
+    }
+  }
+
+  const toDelete = Object.keys(state.files).filter((p) => !currentPaths.has(p));
+  return { toIndex, toDelete, touched, hashed };
 }

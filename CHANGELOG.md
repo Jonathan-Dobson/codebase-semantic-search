@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A branch switch no longer re-embeds unchanged files** (issue #9). Changes are found by a
+  SHA-256 content hash; mtime and size are only a fast pre-check. On 2026-12-13 a
+  `DEV → master → DEV` checkout re-embedded 33,448 unchanged chunks (about 5 hours of GPU
+  time). That checkout now embeds 0.
+- **An interrupted run resumes instead of starting over.** The ledger is saved after every
+  embed batch, by writing a temp file and renaming it.
+- **Search has no gaps during a reindex.** Each file's new chunks are written before its
+  old ones are deleted. Before, every changed file's chunks were deleted up front and came
+  back hours later.
+- **Two indexers can no longer write one collection at once.** There is a lock per collection
+  (PID and process start time, removed once its process is gone). A second `codesearch index`
+  exits with a message naming the holder.
+
+### Changed
+- **The ledger is per collection:** `.search-index-state.<collectionName>.json`. The old
+  `.search-index-state.json` is read once as a migration and never written. A ledger whose
+  collection is empty is ignored.
+- **The watcher waits for git and keeps one "rescan needed" flag** instead of a queue of
+  runs. It starts no run while `index.lock` exists (a worktree's own git dir included), or
+  until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been still for 3 s. A run stops at its next
+  batch when files change again.
+- Files are read, hashed and chunked just before their batch, not all at the start of a run.
+  A file that changed again since the scan is skipped and left for the next run.
+- If any chunk of a file fails to embed, the file keeps its previous chunks and is retried
+  on the next run.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

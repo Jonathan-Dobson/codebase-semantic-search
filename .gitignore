@@ -5,6 +5,7 @@ dist/
 .env
 .env.local
 .search-index-state.json
+.search-index-state.*.json
 
 # These are test artifacts created when the engine's own source dir is used
 # as a target project (e.g. running `codesearch init` in the engine root for
