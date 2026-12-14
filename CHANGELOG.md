@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Added
 - **Embedding cache** (issue #9, proposal 2). Every vector the model makes is kept in SQLite
   (`node:sqlite`, no new dependency) at `~/.local/share/codesearch/cache/<collection>.db`,
