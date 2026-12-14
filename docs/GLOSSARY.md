@@ -146,7 +146,10 @@ cache uses it.
 
 **`node:sqlite`.** The SQLite module built into Node.js: available without a flag from Node
 22.13 (and 23.4), behind `--experimental-sqlite` from 22.5. Using it means the cache adds no
-package to install. On Node versions without it the cache is simply off.
+package to install. On Node versions without it the cache is simply off. Node 22 calls it
+*experimental* and prints an `ExperimentalWarning` (a notice Node writes to the error output
+when code uses a feature still marked experimental) when it loads. The cache only uses its
+stable core, so it hides that one notice ([`src/embed-cache.ts`](../src/embed-cache.ts)).
 
 **BLOB (binary large object).** A database column holding raw bytes rather than text or a
 number. The cache stores each vector as one: its numbers written as *float32* values.

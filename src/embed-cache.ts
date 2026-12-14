@@ -222,11 +222,36 @@ let warned = false;
 
 /** node:sqlite, or null when this Node doesn't have it (older than 22.13, or 22.5–22.12 without the flag). */
 function loadSqlite() {
-  sqliteModule ??= import('node:sqlite' as string).then(
-    (m: any) => m as { DatabaseSync: new (file: string) => Db },
-    () => null,
-  );
+  if (!sqliteModule) {
+    // Node 22 prints "ExperimentalWarning: SQLite is an experimental feature" when node:sqlite
+    // loads (Node 24 doesn't). The cache only uses its stable core, so drop that one warning;
+    // every other warning still goes through.
+    const emit = process.emitWarning;
+    process.emitWarning = function (this: unknown, warning: string | Error, ...rest: any[]) {
+      if (isSqliteExperimentalWarning(warning, rest[0])) return;
+      return (emit as (...a: any[]) => void).call(process, warning, ...rest);
+    } as typeof process.emitWarning;
+    sqliteModule = import('node:sqlite' as string)
+      .then(
+        (m: any) => m as { DatabaseSync: new (file: string) => Db },
+        () => null,
+      )
+      .finally(() => {
+        process.emitWarning = emit;
+      });
+  }
   return sqliteModule;
+}
+
+/** The warning Node emits when node:sqlite loads: type ExperimentalWarning, message about SQLite. */
+export function isSqliteExperimentalWarning(warning: string | Error, typeOrOptions?: unknown): boolean {
+  const message = typeof warning === 'string' ? warning : warning?.message ?? '';
+  const type = typeof warning !== 'string' && warning?.name && warning.name !== 'Error'
+    ? warning.name
+    : typeof typeOrOptions === 'string'
+      ? typeOrOptions
+      : (typeOrOptions as { type?: string } | undefined)?.type;
+  return type === 'ExperimentalWarning' && /sqlite/i.test(message);
 }
 
 /** Whether this Node can open the cache at all. */

@@ -266,3 +266,16 @@ test('two branch switches more than 3 s apart: the second embeds nothing', async
     clearTrack();
   }
 });
+
+test('only the node:sqlite ExperimentalWarning is filtered, nothing else', async () => {
+  const { isSqliteExperimentalWarning } = await import('../src/embed-cache.js');
+  // How Node 22 emits it, and the Error form.
+  assert.equal(isSqliteExperimentalWarning('SQLite is an experimental feature and might change at any time', 'ExperimentalWarning'), true);
+  assert.equal(isSqliteExperimentalWarning('SQLite is an experimental feature', { type: 'ExperimentalWarning' }), true);
+  const err = Object.assign(new Error('SQLite is an experimental feature'), { name: 'ExperimentalWarning' });
+  assert.equal(isSqliteExperimentalWarning(err), true);
+  // Other experimental features, and SQLite messages of other types, go through.
+  assert.equal(isSqliteExperimentalWarning('The Fetch API is an experimental feature', 'ExperimentalWarning'), false);
+  assert.equal(isSqliteExperimentalWarning('SQLite something', 'DeprecationWarning'), false);
+  assert.equal(isSqliteExperimentalWarning('SQLite something'), false);
+});
