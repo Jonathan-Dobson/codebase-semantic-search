@@ -108,6 +108,14 @@ export class EmbedCache {
     return out;
   }
 
+  /** How many of `texts` are cached, without marking them used (estimates). */
+  countCached(s: CacheSettings, texts: string[]): number {
+    const has = this.db.prepare('SELECT 1 FROM vectors WHERE key = ?');
+    let n = 0;
+    for (const t of texts) if (has.get(cacheKey(s, t))) n++;
+    return n;
+  }
+
   /** Store vectors; a null vector (the embed failed) is skipped. */
   putMany(s: CacheSettings, texts: string[], vectors: (number[] | null)[]): void {
     const now = Date.now();

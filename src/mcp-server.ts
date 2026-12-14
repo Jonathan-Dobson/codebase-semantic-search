@@ -21,6 +21,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
 import { compareSettings } from './model.js';
+import { trackingStats } from './track.js';
 import { CONFIG, configuredModel } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice } from './read-clip.js';
@@ -349,7 +350,7 @@ export function createMcpServer(): McpServer {
 
   server.tool(
     'codebase_stats',
-    'Return stats about the semantic search index: total chunk count, collection name, and the embedding model and prefixes the collection was built with. Useful to confirm the indexer has caught up before searching.',
+    'Return stats about the semantic search index: total chunk count, collection name, the embedding model and prefixes the collection was built with, and the branch it tracks with the commit it reflects (trackedBranch, indexedCommit). Useful to confirm the indexer has caught up before searching.',
     {},
     async () => {
       try {
@@ -371,6 +372,7 @@ export function createMcpServer(): McpServer {
                   queryPrefix: recorded.settings.queryPrefix,
                   modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
                   configMatches: compareSettings(recorded.settings, configured).length === 0,
+                  ...trackingStats(),
                 },
                 null,
                 2,

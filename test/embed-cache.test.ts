@@ -12,9 +12,10 @@ import { FakeStore, fakeEmbed, waitFor } from './helpers/fakes.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-cache-'));
 process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
 process.env.CODESEARCH_CACHE_DIR = path.join(root, '.cache');
+process.env.CODESEARCH_TRACK_DIR = path.join(root, '.tracking');
 for (const k of ['EMBEDDING_MODEL', 'EMBEDDING_DOCUMENT_PREFIX', 'EMBEDDING_QUERY_PREFIX', 'CODESEARCH_EMBEDDING_CACHE', 'CODESEARCH_WATCH_BRANCH']) delete process.env[k];
 fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'cache_test' }));
-fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.cache\n.search-index-state*.json\n');
+fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.cache\n.tracking\n.search-index-state*.json\n');
 fs.mkdirSync(path.join(root, 'docs'));
 const para = (n: string) => `This paragraph about ${n} is long enough to be a chunk of its own in the markdown chunker, which wants over thirty tokens.`;
 const doc = (name: string, extra = '') => `# ${name}\n\n${para(name + ' intro')}${extra}\n\n## Usage\n\n${para(name + ' usage')}\n`;
@@ -37,6 +38,7 @@ const { walkFiles } = await import('../src/walker.js');
 const { chunkFile } = await import('../src/chunker.js');
 const { CONFIG } = await import('../src/config.js');
 const { openEmbedCache, cacheKey } = await import('../src/embed-cache.js');
+const { runTrack, clearTrack } = await import('../src/track.js');
 
 const log = console.log;
 console.log = () => {};
@@ -213,16 +215,22 @@ test('a different model or prefix does not reuse the other one\'s vectors; switc
 
 test('two branch switches more than 3 s apart: the second embeds nothing', async () => {
   resetAll();
+  clearTrack();
   const store = new FakeStore();
-  await index(store); // main is indexed and cached
+  const quietLog = () => {};
+  await runTrack({ branch: 'main', yes: true, store, embed: fakeEmbed({ vector: tagged() }).fn, log: quietLog, quiet: true });
   const embed = fakeEmbed({ vector: tagged() });
   const runs: any[] = [];
-  // Default GIT_SETTLE_MS (3 s): the first switch gets its own run only after 3 s of quiet,
-  // so the switches below are more than 3 s apart and each gets its own run.
+  // Default GIT_SETTLE_MS (3 s), so the switches below are more than 3 s apart.
   const w = await startWatcher({ debounceMs: 200, gitPollMs: 50, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  // Track a branch the way a person does it, by hand, while the watcher holds the collection
+  // (noIndex: in one process the lock is re-entrant, so leave the indexing to the watcher).
+  const track = (branch: string) => runTrack({ branch, yes: true, noIndex: true, store, log: quietLog, quiet: true });
   try {
     const t0 = Date.now();
+    // 1. Move the index to `other`: its changed text is embedded once.
     git('checkout', '-q', 'other');
+    await track('other');
     await waitFor(() => runs.length >= 1, 15000, 'the run for the first switch');
     await w.idle();
     assert.equal(runs.length, 1);
@@ -230,7 +238,9 @@ test('two branch switches more than 3 s apart: the second embeds nothing', async
     assert.ok(runs[0].chunksEmbedded > 0, 'the first switch embeds the text main never had');
     const afterFirst = embed.count();
 
+    // 2. Back to main: every vector is in the cache.
     git('checkout', '-q', 'main');
+    await track('main');
     assert.ok(Date.now() - t0 > 3000, 'the switches are more than 3 s apart');
     await waitFor(() => runs.length >= 2, 15000, 'the run for the second switch');
     await w.idle();
@@ -238,45 +248,21 @@ test('two branch switches more than 3 s apart: the second embeds nothing', async
     assert.equal(runs[1].chunksEmbedded, 0);
     assert.equal(runs[1].filesIndexed, 10);
     assert.equal(runs[1].chunksCached, runs[1].chunksStored);
-    assert.ok(runs[1].chunksCached > 0);
     assert.deepEqual(store.keys(), await expectedKeys());
 
-    // And a third: `other` is cached too now.
+    // 3. And again: `other` is cached too now.
     git('checkout', '-q', 'other');
+    await track('other');
     await waitFor(() => runs.length >= 3, 15000, 'the run for the third switch');
     await w.idle();
-    assert.equal(embed.count(), afterFirst);
     git('checkout', '-q', 'main');
+    await track('main');
     await waitFor(() => runs.length >= 4, 15000, 'the run for the fourth switch');
     await w.idle();
     assert.equal(embed.count(), afterFirst);
     assert.deepEqual(store.keys(), await expectedKeys());
   } finally {
     await w.close();
-  }
-});
-
-test('watchBranch: no runs while HEAD is on another branch; one rescan on coming back', async () => {
-  resetAll();
-  const store = new FakeStore();
-  await index(store);
-  const embed = fakeEmbed({ vector: tagged() });
-  const runs: any[] = [];
-  const TIMING = { debounceMs: 200, gitSettleMs: 800, gitPollMs: 50 };
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, watchBranch: 'main', onRun: (r) => runs.push(r) });
-  try {
-    git('checkout', '-q', 'other');
-    await sleep(TIMING.gitSettleMs + 1500);
-    await w.idle();
-    assert.equal(runs.length, 0, 'off watchBranch: nothing indexed');
-    git('checkout', '-q', 'main');
-    await waitFor(() => runs.length >= 1, 10000, 'a run back on main');
-    await sleep(TIMING.gitSettleMs + 500);
-    await w.idle();
-    assert.equal(runs.length, 1);
-    assert.equal(embed.count(), 0, 'the index still pictures main, so nothing to embed');
-    assert.deepEqual(store.keys(), await expectedKeys());
-  } finally {
-    await w.close();
+    clearTrack();
   }
 });

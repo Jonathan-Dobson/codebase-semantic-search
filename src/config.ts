@@ -98,11 +98,6 @@ const DEFAULTS = {
   embeddingCache: true as boolean,
   /** Size cap for the embedding cache, in MB; least recently used vectors go first. */
   embeddingCacheMaxMB: 2048,
-  /**
-   * When set (e.g. "DEV"), the watcher only indexes while HEAD is on this branch, so the
-   * index stays a picture of that branch. Empty: index whatever is checked out.
-   */
-  watchBranch: '' as string,
 };
 
 export type Config = typeof DEFAULTS & {
@@ -115,6 +110,13 @@ export type Config = typeof DEFAULTS & {
   lockFile: string;
   /** This collection's embedding cache (see embed-cache.ts). */
   cacheFile: string;
+  /**
+   * Which branch this collection tracks, and the commit it reflects (see track.ts). Per
+   * machine, outside the project: choosing a branch is a deliberate act, not committed config.
+   */
+  trackFile: string;
+  /** Set when the rc file or env still has the pre-0.7 `watchBranch` (no longer used). */
+  legacyWatchBranch: string;
 };
 
 /** Ledger file name for a collection. Milvus collection names are [A-Za-z0-9_] already. */
@@ -127,11 +129,26 @@ export function stateFileName(collectionName: string): string {
  * project writes to the same collection, so they must share one lock. CODESEARCH_LOCK_DIR
  * overrides the folder (tests use it).
  */
+function collectionKey(milvusHost: string, milvusPort: number, collectionName: string): string {
+  return `${milvusHost}_${milvusPort}_${collectionName}`.replace(/[^A-Za-z0-9_.-]/g, '_');
+}
+
+function stateRoot(): string {
+  return path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'codesearch');
+}
+
 function lockFilePath(milvusHost: string, milvusPort: number, collectionName: string): string {
-  const dir = process.env.CODESEARCH_LOCK_DIR
-    || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'codesearch', 'locks');
-  const key = `${milvusHost}_${milvusPort}_${collectionName}`.replace(/[^A-Za-z0-9_.-]/g, '_');
-  return path.join(dir, `${key}.lock`);
+  const dir = process.env.CODESEARCH_LOCK_DIR || path.join(stateRoot(), 'locks');
+  return path.join(dir, `${collectionKey(milvusHost, milvusPort, collectionName)}.lock`);
+}
+
+/**
+ * The tracking file is keyed like the lock: one collection reflects one branch, whichever
+ * worktree indexes it. CODESEARCH_TRACK_DIR overrides the folder (tests use it).
+ */
+function trackFilePath(milvusHost: string, milvusPort: number, collectionName: string): string {
+  const dir = process.env.CODESEARCH_TRACK_DIR || path.join(stateRoot(), 'tracking');
+  return path.join(dir, `${collectionKey(milvusHost, milvusPort, collectionName)}.json`);
 }
 
 /**
@@ -199,7 +216,8 @@ function buildConfig(): Config {
       ? !['0', 'false', 'off', 'no'].includes(env.CODESEARCH_EMBEDDING_CACHE.toLowerCase())
       : rc.embeddingCache ?? DEFAULTS.embeddingCache,
     embeddingCacheMaxMB: Number(rc.embeddingCacheMaxMB ?? DEFAULTS.embeddingCacheMaxMB),
-    watchBranch: env.CODESEARCH_WATCH_BRANCH ?? rc.watchBranch ?? DEFAULTS.watchBranch,
+    trackFile: trackFilePath(milvusHost, milvusPort, collectionName),
+    legacyWatchBranch: env.CODESEARCH_WATCH_BRANCH || (rc as { watchBranch?: string }).watchBranch || '',
     ollamaHost: env.OLLAMA_HOST || rc.ollamaHost || DEFAULTS.ollamaHost,
     embeddingModel,
     milvusHost: env.MILVUS_HOST || rc.milvusHost || DEFAULTS.milvusHost,

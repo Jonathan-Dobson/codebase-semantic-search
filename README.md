@@ -35,6 +35,11 @@ npm install --save-dev codebase-semantic-search
 #    embedding model + runs an initial reindex if empty + starts the
 #    file watcher). Idempotent. Blocks in the foreground.
 npx codesearch up
+
+# 3. Choose the one branch the index follows (in another terminal; it
+#    shows what that costs and asks first). Until you do, the watcher
+#    doesn't reindex on file changes.
+npx codesearch track main
 ```
 
 Then **register the MCP server with your agent runtime** (one-time per
@@ -363,6 +368,9 @@ instead of `N × 200`.
 | `codesearch index` | Reindex the codebase (incremental by default) |
 | `codesearch index --full` | Drop the collection and rebuild from scratch |
 | `codesearch index --dry-run` | Show what would change without writing |
+| `codesearch index --any-branch` | Index even though `HEAD` is off the tracked branch (refused otherwise) |
+| `codesearch track <branch>` | Choose the one branch the collection reflects. Shows the cost (files, chunks, cache hits, embeds needed) and asks first; `--yes` for scripts, `--no-index` to only record the choice |
+| `codesearch untrack` | Stop tracking: the watcher no longer reindexes on file changes. The collection is left as it is |
 | `codesearch index --no-cache` | Embed every chunk with the model, without reading or filling the embedding cache |
 | `codesearch cache stats` | Where the embedding cache is, how many vectors it holds, for which models |
 | `codesearch cache prune [--max-mb N]` | Drop the least recently used vectors until the cache fits N MB (default `embeddingCacheMaxMB`), and shrink the file |
@@ -377,7 +385,7 @@ All config is overridable via `.codesearchrc.json` or env vars
 (`OLLAMA_HOST`, `MILVUS_HOST`, `MILVUS_PORT`, `EMBEDDING_MODEL`,
 `EMBEDDING_DIMENSIONS`, `EMBEDDING_DOCUMENT_PREFIX`, `EMBEDDING_QUERY_PREFIX`,
 `SEARCH_PORT`, `MCP_PORT`, `CODESEARCH_EMBEDDING_CACHE`, `CODESEARCH_CACHE_DIR`,
-`CODESEARCH_WATCH_BRANCH`).
+`CODESEARCH_TRACK_DIR`).
 
 `searchIgnore` lists path patterns searches leave out unless a request passes `ignore`
 (see "`ignore` — leave paths out of a search"). Default `[]`: search everything.
@@ -423,10 +431,26 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
 - **The watcher waits for git.** File events set one "rescan needed" flag. No run starts while
   the git dir has an `index.lock`, or until `HEAD`, `ORIG_HEAD` and `FETCH_HEAD` have been
   still for 3 s. If files change during a run, it stops at its next batch and rescans.
-- **Optional: index one branch only.** With `"watchBranch": "DEV"` in `.codesearchrc.json`
-  (or `CODESEARCH_WATCH_BRANCH`), the watcher indexes only while `HEAD` is on that branch, so
-  the index stays a picture of it. When `HEAD` comes back, it rescans. `codesearch index`
-  ignores this setting.
+- **The watcher follows one tracked branch, chosen on purpose.** A collection reflects exactly
+  one branch. Choose it with `codesearch track <branch>`: it shows what that costs (files to
+  index, chunks, how many the embedding cache already has, how many need embedding) and asks
+  before doing anything (`--yes` skips the question). Choosing builds a whole index, so it is
+  never automatic:
+  - **Nothing tracked** (the default): the watcher doesn't reindex on file changes at all.
+  - **On the tracked branch:** changes are indexed incrementally, as above.
+  - **Off it** (another branch, a detached `HEAD`, or a rebase, merge, cherry-pick, revert or
+    bisect in progress): the watcher pauses, stopping a run in flight at its next batch.
+    When `HEAD` is back on the branch it runs one incremental catch-up. Nothing is deleted
+    while it waits, and with the cache the catch-up embeds nothing it has seen.
+  - `codesearch index` refuses while `HEAD` is off the tracked branch (`--any-branch` overrides).
+
+  The choice is per machine, not in `.codesearchrc.json`:
+  `~/.local/state/codesearch/tracking/<milvusHost>_<milvusPort>_<collection>.json`
+  (`$XDG_STATE_HOME` and `CODESEARCH_TRACK_DIR` move it), shared by every worktree like the
+  lock. It also records the commit the collection was last brought up to date with.
+  `codesearch status`, `GET /stats` and `codebase_stats` show both (`trackedBranch`,
+  `indexedCommit`, `indexedAt`, and `trackingPaused` with the reason while paused).
+  `codesearch untrack` stops it.
 - **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
   once and writes the new per-collection file. The old file is left as it is. A ledger whose
   collection is empty is ignored, so a new collection is always fully indexed.
@@ -993,6 +1017,8 @@ codebase-semantic-search/
 │   ├── search-server.ts     # Express HTTP API (humans / curl fallback)
 │   ├── watcher.ts           # Chokidar file watcher (waits for git, one rescan flag)
 │   ├── lock.ts              # one writer per collection
+│   ├── track.ts             # the tracked branch: state, pause check, cost estimate
+│   ├── git.ts               # git dir, HEAD, operations in progress, branch trees
 │   ├── embed-cache.ts       # SQLite cache of vectors already computed
 │   ├── mcp-server.ts        # stdio MCP server (preferred for agents)
 │   ├── indexer.ts           # reindex library (used by index + watch)
@@ -1009,6 +1035,7 @@ codebase-semantic-search/
 │       ├── up.ts            # one-shot bootstrap (init + Milvus + index + dev loop)
 │       ├── down.ts          # stop Milvus (volumes preserved)
 │       ├── cache.ts         # embedding cache: stats, prune, clear
+│       ├── track.ts         # track <branch> / untrack
 │       └── status.ts        # config + stats
 └── templates/               # bundled init templates (written into your project)
     ├── codesearchrc.json                       # project config

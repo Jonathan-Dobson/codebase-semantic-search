@@ -10,8 +10,9 @@ import { FakeStore, fakeEmbed, waitFor } from './helpers/fakes.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'csearch-watch-'));
 process.env.CODESEARCH_LOCK_DIR = path.join(root, '.locks');
+process.env.CODESEARCH_TRACK_DIR = path.join(root, '.tracking');
 fs.writeFileSync(path.join(root, '.codesearchrc.json'), JSON.stringify({ indexDirs: ['docs'], collectionName: 'watch_test', embeddingCache: false }));
-fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.search-index-state*.json\n');
+fs.writeFileSync(path.join(root, '.gitignore'), '.locks\n.tracking\n.search-index-state*.json\n');
 fs.mkdirSync(path.join(root, 'docs'));
 const para = (n: string) => `This paragraph about ${n} is long enough to be a chunk of its own in the markdown chunker, which wants over thirty tokens.`;
 const doc = (name: string, extra = '') => `# ${name}\n\n${para(name + ' intro')}${extra}\n\n## Usage\n\n${para(name + ' usage')}\n`;
@@ -34,6 +35,7 @@ const { walkFiles } = await import('../src/walker.js');
 const { chunkFile } = await import('../src/chunker.js');
 const { CONFIG } = await import('../src/config.js');
 const { readLock } = await import('../src/lock.js');
+const { runTrack } = await import('../src/track.js');
 
 const log = console.log;
 console.log = () => {};
@@ -47,6 +49,8 @@ async function expectedKeys() {
 
 const store = new FakeStore();
 await runIndexer({ store, embed: fakeEmbed().fn, quiet: true });
+// The watcher only reindexes for a tracked branch (track.test.ts covers the untracked case).
+await runTrack({ branch: 'main', yes: true, noIndex: true, store, log: () => {}, quiet: true });
 
 const TIMING = { debounceMs: 200, gitSettleMs: 1200, gitPollMs: 50 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -103,30 +107,37 @@ test('no run starts while .git/index.lock exists', async () => {
   }
 });
 
-test('a branch switch during a long run stops it within one batch; the next run resumes without duplicates', async () => {
+test('leaving the tracked branch during a long run stops it within one batch; the catch-up resumes without duplicates', async () => {
   const embed = fakeEmbed({ delayMs: 400 });
   const runs: any[] = [];
   const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const originals = Array.from({ length: FILES }, (_, i) => fs.readFileSync(path.join(root, 'docs', `f${String(i).padStart(2, '0')}.md`), 'utf-8'));
   try {
-    // Switch to `other` and let the run start embedding its 10 changed files (20 chunks)...
-    git('checkout', '-q', 'other');
-    // ...and add more work so the run spans several batches.
+    // Edit every file on main so the run spans several batches (60 chunks, 3 batches)...
     for (let i = 0; i < FILES; i++) fs.appendFileSync(path.join(root, 'docs', `f${String(i).padStart(2, '0')}.md`), '\nMore text.\n');
     await waitFor(() => embed.calls() >= 1, 10000, 'the run to start embedding');
     const callsAtSwitch = embed.calls();
-    git('checkout', '-q', '.');
-    git('checkout', '-q', 'main');
+    // ...then leave main for a new branch at the same commit: the files stay as they are,
+    // only HEAD moves, so it's the branch change (not a file change) that stops the run.
+    git('checkout', '-q', '-b', 'side');
     await waitFor(() => runs.length >= 1, 10000, 'the first run to end');
-    // It ends early one of two ways: shouldStop between batches, or by skipping files whose
-    // contents no longer match its scan. Either way it embeds no more than the batch in flight.
-    assert.ok(runs[0].stopped || runs[0].filesSkipped > 0, `the first run ended early: ${JSON.stringify(runs[0])}`);
+    assert.ok(runs[0].stopped, `the first run stopped: ${JSON.stringify(runs[0])}`);
     assert.ok(embed.calls() <= callsAtSwitch + 1, 'it stopped within one batch');
-    await waitFor(() => runs.length >= 2, 15000, 'the follow-up run');
+    await sleep(TIMING.gitSettleMs + 1000);
+    assert.equal(runs.length, 1, 'paused on side');
+
+    git('checkout', '-q', 'main');
+    await waitFor(() => runs.length >= 2, 15000, 'the catch-up run');
     await w.idle();
-    assert.deepEqual(store.keys(), await expectedKeys(), 'the index matches main exactly: no duplicates, nothing stale');
+    assert.equal(runs[1].stopped, false);
+    assert.deepEqual(store.keys(), await expectedKeys(), 'no duplicates, nothing stale');
     const ledger = JSON.parse(fs.readFileSync(CONFIG.stateFile, 'utf-8'));
     assert.equal(Object.keys(ledger.files).length, FILES);
   } finally {
+    originals.forEach((t, i) => fs.writeFileSync(path.join(root, 'docs', `f${String(i).padStart(2, '0')}.md`), t));
+    git('checkout', '-q', 'main');
+    await sleep(TIMING.debounceMs + TIMING.gitSettleMs + 500);
+    await w.idle();
     await w.close();
   }
 });

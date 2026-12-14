@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type Response } from 'express';
 import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
+import { trackingStats } from './track.js';
 import { CONFIG } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice, READ_MAX_RANGE, READ_MAX_FILE_SIZE } from './read-clip.js';
@@ -93,6 +94,7 @@ export function createApp(): Express {
           documentPrefix: recorded.settings.documentPrefix,
           queryPrefix: recorded.settings.queryPrefix,
           modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
+          ...trackingStats(),
         },
       });
     } catch (err: any) {
