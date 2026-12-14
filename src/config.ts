@@ -69,6 +69,13 @@ const DEFAULTS = {
   milvusPort: 19530,
   collectionName: 'codebase_chunks',
   searchPort: 7700,
+  /**
+   * Address the HTTP server (`codesearch serve`) listens on. Loopback only by default: the
+   * server reads files under the workspace root (`/read`) and serves a search page. Set
+   * SEARCH_HOST (or `searchHost`) to another address only if you really need to reach it
+   * from elsewhere; requests must still name a loopback host or this one (see search-server.ts).
+   */
+  searchHost: '127.0.0.1',
   /** Port for `codesearch mcp --http` (MCP over Streamable HTTP). */
   mcpPort: 7701,
   maxChunkTokens: 800,
@@ -229,6 +236,7 @@ function buildConfig(): Config {
       env.SEARCH_PORT || String(rc.searchPort ?? DEFAULTS.searchPort),
       10,
     ),
+    searchHost: env.SEARCH_HOST || rc.searchHost || DEFAULTS.searchHost,
     mcpPort: parseInt(
       env.MCP_PORT || String(rc.mcpPort ?? DEFAULTS.mcpPort),
       10,

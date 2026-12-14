@@ -151,6 +151,38 @@ all queries. 1.0 is perfect.
 
 **R@k (recall at k).** The share of queries whose right chunk is in the top k results.
 
+## Searching and serving
+
+**Search page.** The web page `codesearch serve` shows at `http://127.0.0.1:7700/` for
+searching by hand: a search box, the search filters, and a header saying which collection,
+model and branch it is searching. It uses the server's own `/stats`, `/search` and `/read`
+([`web/index.html`](../web/index.html)).
+
+**Score band.** A rough reading of a hit's similarity score: 0.75 or above is *strong*,
+0.55 to 0.75 is *check* (read it before relying on it), below 0.55 is *noise*. The search page
+colours each hit by its band.
+
+**Loopback (127.0.0.1, `localhost`, `::1`).** The network address that only reaches the same
+machine. A server listening there can't be reached from other computers.
+
+**Bind address.** The network address a server listens on. The HTTP server binds to
+127.0.0.1 unless `searchHost` (or `SEARCH_HOST`) says otherwise; `0.0.0.0` would mean every
+network the machine is on.
+
+**Host header.** The part of an HTTP request naming the host name the client asked for. The
+HTTP server refuses any request whose Host isn't a loopback name (or `searchHost`).
+
+**DNS rebinding.** An attack where a web page on another site makes its own host name resolve
+to 127.0.0.1, so the visitor's browser sends that page's requests to a server on the
+visitor's machine. The requests still carry the attacker's host name in the Host header,
+which is why checking it stops the attack.
+
+**Origin header.** What a browser adds to a request a page sends, naming the site the page
+came from. The HTTP server refuses a POST whose Origin is another site.
+
+**CSP (Content Security Policy).** A response header telling the browser what a page may
+load or run. The search page's policy lets it load nothing from other sites.
+
 ## Tools and systems
 
 **Milvus.** The vector database that stores the chunks and finds the nearest ones to a

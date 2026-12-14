@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codebase Search</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<!--
+  The search page served by `codesearch serve` at GET /. One file, no libraries: every
+  result is built with textContent and never parsed as HTML, because chunk text is file content.
+  It calls the server's own JSON API: GET /stats, POST /search (format "json"), POST /read.
+-->
+<style>
+:root {
+  --bg: #fbfaf8; --surface: #ffffff; --text: #1d1d1f; --muted: #6b6b70; --border: #e4e2dd;
+  --accent: #2f5bd3; --accent-soft: #e8eefc; --range: #fff7d6; --code: #f4f2ee;
+  --danger: #b42318; --warn: #b45309; --ok: #1a7f37; --on-accent: #ffffff;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141416; --surface: #1c1c1f; --text: #ececee; --muted: #9a9aa2; --border: #2e2e33;
+    --accent: #8aa8ff; --accent-soft: #232b45; --range: #2a2614; --code: #232327;
+    --danger: #ff8a80; --warn: #fbbf24; --ok: #6fdd8b; --on-accent: #10131c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 64px; }
+header h1 { font-size: 20px; margin: 0 0 8px; letter-spacing: -0.01em; }
+header h1 a { color: var(--text); }
+.stats { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; margin-bottom: 14px; }
+.stats b { color: var(--text); font-weight: 600; }
+.stats .mono { font-family: var(--mono); font-size: 12.5px; }
+.stats .paused { color: var(--warn); font-weight: 600; }
+.stats.err { color: var(--danger); }
+form.search { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+input[type=search], input[type=text] {
+  width: 100%; padding: 12px 14px; font: inherit; font-size: 16px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; outline: none;
+}
+input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+button {
+  padding: 0 18px; font: inherit; font-weight: 600; color: var(--on-accent); background: var(--accent);
+  border: 0; border-radius: 10px; cursor: pointer;
+}
+.filters { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.filters label.f { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.filters input[type=text] { width: 9.5em; padding: 6px 10px; font-size: 14px; border-radius: 8px; }
+.filters input#ignore { width: 18em; }
+select {
+  font: inherit; font-size: 14px; padding: 6px 10px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg label { padding: 6px 10px; font-size: 14px; cursor: pointer; color: var(--muted); background: var(--surface); }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.seg input:checked + span { color: var(--accent); font-weight: 600; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seg label + label { border-left: 1px solid var(--border); }
+.status { color: var(--muted); font-size: 13px; margin: 18px 0 8px; min-height: 1.5em; }
+.status.err { color: var(--danger); }
+h2.section { font-size: 16px; margin: 22px 0 10px; }
+h2.section .n { color: var(--muted); font-weight: 400; font-size: 14px; }
+.result { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 12px; }
+.result .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.rank { color: var(--muted); font-variant-numeric: tabular-nums; }
+.loc { font-family: var(--mono); font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.chip { border-radius: 999px; padding: 1px 9px; font-size: 12.5px; background: var(--code); color: var(--muted); }
+.chip.sym { font-family: var(--mono); color: var(--text); }
+.chip.band-strong { color: var(--ok); font-weight: 600; }
+.chip.band-check { color: var(--warn); font-weight: 600; }
+.chip.band-noise { color: var(--danger); font-weight: 600; }
+.chip.label { color: var(--warn); font-weight: 600; background: transparent; border: 1px solid currentColor; }
+.code { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 22em;
+  background: var(--code); cursor: pointer; }
+.code.open { max-height: none; }
+.code table { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; }
+.code td { padding: 0 10px; vertical-align: top; }
+.code td.n { color: var(--muted); text-align: right; user-select: none; width: 1%; white-space: nowrap; border-right: 1px solid var(--border); }
+.code td.l { white-space: pre; }
+.code pre.chunk { margin: 0; padding: 6px 10px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; white-space: pre; }
+.code tr.hit td { background: var(--range); }
+.actions { display: flex; gap: 14px; margin-top: 8px; font-size: 13px; flex-wrap: wrap; align-items: center; }
+.actions button { background: none; color: var(--accent); padding: 0; font-weight: 500; font-size: 13px; }
+.actions .note { color: var(--muted); }
+.empty { text-align: center; color: var(--muted); padding: 36px 0; }
+.help { color: var(--muted); font-size: 13px; margin-top: 24px; }
+.help code { font-family: var(--mono); background: var(--code); padding: 0 4px; border-radius: 4px; }
+@media (max-width: 560px) { form.search { grid-template-columns: 1fr; } button[type=submit] { padding: 10px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><a href="/">Codebase search</a></h1>
+    <div class="stats" id="stats" aria-live="polite">Loading collection stats…</div>
+  </header>
+
+  <form class="search" id="form" autocomplete="off">
+    <input type="search" id="q" placeholder="Describe what the code does, or paste an identifier…  (press / to focus)" aria-label="Search" autofocus>
+    <button type="submit">Search</button>
+    <div class="filters">
+      <span class="seg" role="radiogroup" aria-label="Scope">
+        <label title="The project's defaultScope (or searchIgnore)"><input type="radio" name="scope" value="" checked><span>Default</span></label>
+        <label><input type="radio" name="scope" value="code"><span>Code</span></label>
+        <label><input type="radio" name="scope" value="docs"><span>Docs</span></label>
+        <label title="Two sections, ranked separately"><input type="radio" name="scope" value="both"><span>Both</span></label>
+      </span>
+      <select id="k" aria-label="Number of results">
+        <option value="5">5 results</option><option value="10" selected>10 results</option>
+        <option value="20">20 results</option><option value="50">50 results</option><option value="100">100 results</option>
+      </select>
+      <select id="status" aria-label="Status filter" title="Current: leave out archived and superseded material">
+        <option value="any">Any status</option><option value="current">Current only</option>
+      </select>
+      <label class="f">language <input type="text" id="language" list="languages" placeholder="any"></label>
+      <label class="f">module <input type="text" id="module" placeholder="any" title="The first folder under an indexed directory"></label>
+      <label class="f">chunk type <input type="text" id="chunk_type" list="chunkTypes" placeholder="any"></label>
+      <label class="f">ignore <input type="text" id="ignore" placeholder="project default" title="Comma-separated path patterns to leave out (cannot be combined with a scope other than Default). Type none to search everything."></label>
+    </div>
+  </form>
+  <datalist id="languages">
+    <option value="typescript"><option value="javascript"><option value="markdown"><option value="json">
+    <option value="yaml"><option value="python"><option value="shell"><option value="cpp">
+  </datalist>
+  <datalist id="chunkTypes">
+    <option value="function"><option value="class"><option value="interface"><option value="type">
+    <option value="variable"><option value="imports"><option value="section"><option value="block">
+  </datalist>
+
+  <div class="status" id="statusLine"></div>
+  <div id="results"></div>
+  <div class="help" id="help">
+    Score bands: <b>strong</b> ≥ 0.75, <b>check</b> 0.55–0.75 (read it before trusting it), <b>noise</b> below 0.55.
+    Click a result's code to see more of the file around it.
+    The same search over HTTP: <code>POST /search</code> with <code>format: "json"</code>.
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const FIELDS = ["language", "module", "chunk_type", "ignore"];
+const CONTEXT = 30;   // lines shown above and below a hit when it is opened
+const MORE = 100;     // lines added by "more above" / "more below" (the server allows 500 per read)
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  let json = {};
+  try { json = await r.json(); } catch (e) { if (r.ok) throw e; }
+  if (!r.ok || json.success === false) throw new Error(json.error || r.statusText || `HTTP ${r.status}`);
+  return json.data;
+}
+
+// 0.75 and above: strong; 0.55 to 0.75: check before trusting; below 0.55: noise.
+function band(score) { return score >= 0.75 ? "strong" : score >= 0.55 ? "check" : "noise"; }
+
+function statusText(h) {
+  if (!h.status || h.status === "current") return null;
+  const word = { archived: "Archived", superseded: "Superseded", "partly-superseded": "Partly superseded" }[h.status] || h.status;
+  return word + (h.supersededBy ? ` by ${h.supersededBy}` : "") + (h.statusDate ? `, ${h.statusDate}` : "");
+}
+
+// ---- Collection header ----
+async function loadStats() {
+  const box = $("stats");
+  let s;
+  try { s = await api("/stats"); }
+  catch (e) { box.className = "stats err"; box.textContent = "Could not read /stats: " + e.message; return; }
+  const item = (label, value, cls) => { const span = el("span"); span.append(label + " "); span.append(el("b", cls || null, value)); return span; };
+  const parts = [
+    item("collection", s.collection),
+    item("model", `${s.embeddingModel} (${s.embeddingDimensions}-dim)`),
+    item("prefixes", `doc ${JSON.stringify(s.documentPrefix)} · query ${JSON.stringify(s.queryPrefix)}`, "mono"),
+    item("chunks", Number(s.count).toLocaleString()),
+  ];
+  if (s.modelRecordedBy && s.modelRecordedBy !== "collection") parts.push(el("span", null, `model ${s.modelRecordedBy}`));
+  if (s.trackedBranch) {
+    parts.push(item("tracking", s.trackedBranch));
+    if (s.indexedCommit) {
+      const c = item("indexed commit", s.indexedCommit.slice(0, 10), "mono");
+      c.title = s.indexedCommit + (s.indexedAt ? ` · indexed ${new Date(s.indexedAt).toLocaleString()}` : "");
+      parts.push(c);
+    }
+    parts.push(s.trackingPaused ? el("span", "paused", "paused: " + s.trackingPaused) : el("span", null, "tracking active"));
+  } else {
+    parts.push(el("span", null, "no tracked branch"));
+  }
+  box.className = "stats";
+  box.replaceChildren(...parts);
+  document.title = `Codebase Search · ${s.collection}`;
+}
+
+// ---- Code tables ----
+function codeRows(table, startLine, lines, hitFrom, hitTo, prepend) {
+  const frag = document.createDocumentFragment();
+  lines.forEach((line, i) => {
+    const n = startLine + i;
+    const tr = el("tr", n >= hitFrom && n <= hitTo ? "hit" : null);
+    tr.append(el("td", "n", String(n)), el("td", "l", line || " "));
+    frag.append(tr);
+  });
+  if (prepend) table.prepend(frag); else table.append(frag);
+}
+
+// "Clicking a hit shows more of the file": read lines around it through POST /read.
+async function openContext(card, h) {
+  if (card.ctx) return;
+  const view = card.querySelector(".code");
+  const note = card.querySelector(".note");
+  note.textContent = "Reading the file…";
+  let slice;
+  try { slice = await api("/read", { filePath: h.filePath, startLine: Math.max(1, h.startLine - CONTEXT), endLine: h.endLine + CONTEXT }); }
+  catch (e) { note.textContent = "Could not read the file: " + e.message; return; }
+  const table = el("table");
+  codeRows(table, slice.startLine, slice.content.split("\n"), h.startLine, h.endLine);
+  view.replaceChildren(table);
+  view.classList.add("open");
+  view.style.cursor = "auto";
+  card.ctx = { from: slice.startLine, to: slice.endLine, total: slice.totalLines, table };
+  updateContextButtons(card, h);
+  card.querySelector("tr.hit")?.scrollIntoView({ block: "nearest" });
+}
+
+async function extend(card, h, up) {
+  const c = card.ctx;
+  const startLine = up ? Math.max(1, c.from - MORE) : c.to + 1;
+  const endLine = up ? c.from - 1 : Math.min(c.total, c.to + MORE);
+  if (endLine < startLine) return;
+  let slice;
+  try { slice = await api("/read", { filePath: h.filePath, startLine, endLine }); }
+  catch (e) { card.querySelector(".note").textContent = "Could not read the file: " + e.message; return; }
+  codeRows(c.table, slice.startLine, slice.content.split("\n"), h.startLine, h.endLine, up);
+  if (up) c.from = slice.startLine; else c.to = slice.endLine;
+  c.total = slice.totalLines;
+  updateContextButtons(card, h);
+}
+
+function updateContextButtons(card, h) {
+  const c = card.ctx;
+  card.querySelector(".open-ctx").hidden = true;
+  card.querySelector(".up").hidden = c.from <= 1;
+  card.querySelector(".down").hidden = c.to >= c.total;
+  card.querySelector(".note").textContent = `lines ${c.from}–${c.to} of ${c.total}`;
+}
+
+function renderHit(h, i) {
+  const card = el("article", "result");
+  const top = el("div", "top");
+  top.append(el("span", "rank", `#${i + 1}`), el("span", "loc", `${h.filePath}:${h.startLine}-${h.endLine}`));
+  if (h.symbolName) top.append(el("span", "chip sym", h.symbolName));
+  const b = band(h.score);
+  const score = el("span", "chip band-" + b, `${h.score.toFixed(3)} · ${b}`);
+  score.title = "Similarity to the query. strong ≥ 0.75; check 0.55–0.75; noise < 0.55.";
+  top.append(score);
+  if (h.rankScore != null) {
+    const r = el("span", "chip", `ranked as ${h.rankScore.toFixed(3)}`);
+    r.title = "Outdated material is ranked with the status penalty applied.";
+    top.append(r);
+  }
+  const label = statusText(h);
+  if (label) top.append(el("span", "chip label", label));
+  for (const k of ["language", "module", "chunkType"]) if (h[k]) top.append(el("span", "chip", h[k]));
+
+  const view = el("div", "code");
+  view.title = "Click to show more of the file";
+  // The chunk's text, unnumbered: it can include leading comments or imports from above
+  // startLine, so numbering it from startLine would mislabel lines. Line numbers appear once
+  // the file itself is read (openContext).
+  view.append(el("pre", "chunk", h.content));
+  view.addEventListener("click", () => { if (!String(window.getSelection())) openContext(card, h); });
+
+  const actions = el("div", "actions");
+  const open = el("button", "open-ctx", "Show more of the file"); open.type = "button";
+  open.addEventListener("click", () => openContext(card, h));
+  const up = el("button", "up", `↑ ${MORE} lines above`); up.type = "button"; up.hidden = true;
+  up.addEventListener("click", () => extend(card, h, true));
+  const down = el("button", "down", `↓ ${MORE} lines below`); down.type = "button"; down.hidden = true;
+  down.addEventListener("click", () => extend(card, h, false));
+  const copy = el("button", null, "Copy path"); copy.type = "button";
+  copy.addEventListener("click", () => { navigator.clipboard?.writeText(`${h.filePath}:${h.startLine}`); copy.textContent = "Copied"; });
+  actions.append(open, up, down, copy, el("span", "note"));
+  card.append(top, view, actions);
+  return card;
+}
+
+// ---- Search ----
+function readState() {
+  const p = new URLSearchParams(location.search);
+  const st = { q: p.get("q") || "", scope: p.get("scope") || "", k: p.get("k") || "10", status: p.get("status") || "any" };
+  for (const f of FIELDS) st[f] = p.get(f) || "";
+  return st;
+}
+
+function fillControls(st) {
+  $("q").value = st.q;
+  for (const r of document.querySelectorAll("input[name=scope]")) r.checked = r.value === st.scope;
+  $("k").value = st.k; $("status").value = st.status;
+  for (const f of FIELDS) $(f).value = st[f];
+}
+
+function requestBody(st) {
+  const body = { query: st.q, format: "json", top_k: Number(st.k) || 10, include: ["chunkType", "module", "language"] };
+  if (st.scope) body.scope = st.scope;
+  if (st.status !== "any") body.status = st.status;
+  for (const f of ["language", "module", "chunk_type"]) if (st[f].trim()) body[f] = st[f].trim();
+  const ig = st.ignore.trim();
+  if (ig) body.ignore = ig.toLowerCase() === "none" ? [] : ig.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+  return body;
+}
+
+let seq = 0;
+async function runSearch(st) {
+  const mine = ++seq;
+  const status = $("statusLine");
+  status.className = "status";
+  if (!st.q) { status.textContent = ""; $("results").replaceChildren(); $("help").hidden = false; return; }
+  $("help").hidden = true;
+  status.textContent = "Searching…";
+  $("results").style.opacity = "0.5";
+  const t0 = performance.now();
+  let d;
+  try { d = await api("/search", requestBody(st)); }
+  catch (e) {
+    if (mine !== seq) return;
+    $("results").style.opacity = ""; status.className = "status err"; status.textContent = "Search failed: " + e.message; return;
+  }
+  if (mine !== seq) return;
+  const ms = Math.round(performance.now() - t0);
+  const bits = [`${d.count} result${d.count === 1 ? "" : "s"}`, `${ms} ms`];
+  if (d.scope) bits.push(`scope ${d.scope}${d.scopeSource === "config" ? " (project default)" : ""}`);
+  if (d.ignored) bits.push(`ignoring ${d.ignored.join(", ")}${d.ignoreSource === "config" ? " (project default)" : ""}`);
+  if (d.status) bits.push(`status ${d.status}`);
+  if (d.minScoreDiff != null) bits.push(`within ${d.minScoreDiff} of the best`);
+  bits.push(`${d.candidatesBeforeFilter} candidates`);
+  status.textContent = bits.join(" · ");
+
+  const out = el("div");
+  const list = (hits, offset) => { const box = el("div"); hits.forEach((h, i) => box.append(renderHit(h, offset + i))); return box; };
+  if (!d.results.length) out.append(el("div", "empty", "No results. Try other words, or loosen the filters."));
+  else if (d.scope === "both" && d.sections) {
+    for (const s of d.sections) {
+      const hits = d.results.filter((h) => h.section === s.name);
+      const h2 = el("h2", "section", s.name === "code" ? "Code " : "Docs ");
+      h2.append(el("span", "n", `(${hits.length})`));
+      out.append(h2, hits.length ? list(hits, 0) : el("div", "empty", "Nothing here."));
+    }
+  } else out.append(list(d.results, 0));
+  $("results").replaceChildren(out);
+  $("results").style.opacity = "";
+}
+
+function route() {
+  const st = readState();
+  fillControls(st);
+  document.title = st.q ? `${st.q} – Codebase Search` : "Codebase Search";
+  runSearch(st);
+}
+
+function submit() {
+  const p = new URLSearchParams();
+  const q = $("q").value.trim();
+  if (q) p.set("q", q);
+  const scope = document.querySelector("input[name=scope]:checked").value;
+  if (scope) p.set("scope", scope);
+  if ($("k").value !== "10") p.set("k", $("k").value);
+  if ($("status").value !== "any") p.set("status", $("status").value);
+  for (const f of FIELDS) if ($(f).value.trim()) p.set(f, $(f).value.trim());
+  history.pushState(null, "", "/" + (p.toString() ? "?" + p : ""));
+  route();
+}
+
+$("form").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+for (const r of document.querySelectorAll("input[name=scope]")) r.addEventListener("change", () => $("q").value.trim() && submit());
+for (const id of ["k", "status"]) $(id).addEventListener("change", () => $("q").value.trim() && submit());
+window.addEventListener("popstate", route);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) { e.preventDefault(); $("q").focus(); $("q").select(); }
+});
+
+loadStats();
+route();
+</script>
+</body>
+</html>
