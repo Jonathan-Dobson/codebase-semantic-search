@@ -89,71 +89,78 @@ export function chunkByLines(content: string, maxTokens: number, overlap: number
   return chunks;
 }
 
+/**
+ * Where a top-level declaration's chunk starts: at the comments that belong to it, not at its
+ * keyword. Those are the comments directly above it (a doc comment, or a run of `//` lines),
+ * each starting its own line, with no blank line between them and the declaration. A comment
+ * after a blank line (a section banner, a file-level note) or at the end of the previous
+ * statement's line belongs to something else and stays out. The same blank-line rule as the
+ * macro chunker's doc comments.
+ */
+function chunkStartPos(node: Node, text: string): number {
+  let start = node.getStart(); // the keyword or first decorator, after any comments
+  const ranges = node.getLeadingCommentRanges();
+  for (let i = ranges.length - 1; i >= 0; i--) {
+    const r = ranges[i];
+    if (/\n[ \t]*\r?\n/.test(text.slice(r.getEnd(), start))) break; // a blank line between
+    const lineStart = text.lastIndexOf('\n', r.getPos() - 1) + 1;
+    if (text.slice(lineStart, r.getPos()).trim() !== '') break; // trails code on its line
+    start = r.getPos();
+  }
+  return start;
+}
+
 function chunkTypeScript(file: FileEntry): Chunk[] {
   const content = readContent(file);
   const chunks: Chunk[] = [];
 
   try {
     const project = new Project({ useInMemoryFileSystem: true });
-    const sourceFile = project.createSourceFile('temp.ts', content);
+    // The extension picks the grammar: parsed as plain TypeScript, JSX in a .tsx or .jsx file
+    // misleads the parser and cuts components short (root cause of wrong ranges in .tsx files).
+    const ext = { tsx: 'tsx', jsx: 'jsx', javascript: 'js' }[file.language] ?? 'ts';
+    const sourceFile = project.createSourceFile(`temp.${ext}`, content);
 
     const topLevelNodes: { name: string; type: string; start: number; end: number; text: string }[] = [];
 
-    // Extract functions
-    sourceFile.getFunctions().forEach(fn => {
+    // A unit's text runs from its own leading comments (see chunkStartPos) to its end, and its
+    // start line is where that text starts. Root cause of the old mismatch: the text came from
+    // getFullText() (every comment and blank line since the previous statement) while the start
+    // line came from getStartLineNumber() (the keyword, after the comments), so a hit's range
+    // missed its doc comment and split pieces were numbered from the wrong line.
+    // Positions are offsets into ts-morph's copy of the text, which leaves out a leading
+    // byte-order mark: slice that copy, not `content`, or every slice is one character off.
+    const text = sourceFile.getFullText();
+    const unit = (node: Node, name: string, type: string) => {
+      const pos = chunkStartPos(node, text);
+      // A comment after the declaration on its last line (`'fixed'; // why`) is part of it.
+      const trailing = node.getTrailingCommentRanges();
+      const end = trailing.length ? trailing[trailing.length - 1].getEnd() : node.getEnd();
       topLevelNodes.push({
-        name: fn.getName() || 'anonymous',
-        type: 'function',
-        start: fn.getStartLineNumber(),
-        end: fn.getEndLineNumber(),
-        text: fn.getFullText(),
+        name,
+        type,
+        start: sourceFile.getLineAndColumnAtPos(pos).line,
+        end: node.getEndLineNumber(),
+        text: text.slice(pos, end),
       });
-    });
+    };
+
+    // Extract functions
+    sourceFile.getFunctions().forEach(fn => unit(fn, fn.getName() || 'anonymous', 'function'));
 
     // Extract classes
-    sourceFile.getClasses().forEach(cls => {
-      topLevelNodes.push({
-        name: cls.getName() || 'anonymous',
-        type: 'class',
-        start: cls.getStartLineNumber(),
-        end: cls.getEndLineNumber(),
-        text: cls.getFullText(),
-      });
-    });
+    sourceFile.getClasses().forEach(cls => unit(cls, cls.getName() || 'anonymous', 'class'));
 
     // Extract interfaces
-    sourceFile.getInterfaces().forEach(iface => {
-      topLevelNodes.push({
-        name: iface.getName(),
-        type: 'interface',
-        start: iface.getStartLineNumber(),
-        end: iface.getEndLineNumber(),
-        text: iface.getFullText(),
-      });
-    });
+    sourceFile.getInterfaces().forEach(iface => unit(iface, iface.getName(), 'interface'));
 
     // Extract type aliases
-    sourceFile.getTypeAliases().forEach(ta => {
-      topLevelNodes.push({
-        name: ta.getName(),
-        type: 'type',
-        start: ta.getStartLineNumber(),
-        end: ta.getEndLineNumber(),
-        text: ta.getFullText(),
-      });
-    });
+    sourceFile.getTypeAliases().forEach(ta => unit(ta, ta.getName(), 'type'));
 
     // Extract exported variable statements (const handlers, configs, etc.)
     sourceFile.getVariableStatements().forEach(vs => {
       if (vs.isExported() || estimateTokens(vs.getFullText()) > 100) {
-        const decl = vs.getDeclarations()[0];
-        topLevelNodes.push({
-          name: decl?.getName() || 'variable',
-          type: 'variable',
-          start: vs.getStartLineNumber(),
-          end: vs.getEndLineNumber(),
-          text: vs.getFullText(),
-        });
+        unit(vs, vs.getDeclarations()[0]?.getName() || 'variable', 'variable');
       }
     });
 
@@ -166,20 +173,25 @@ function chunkTypeScript(file: FileEntry): Chunk[] {
     }
 
     // Add file header (imports, comments before first node) as a chunk
+    // It ends where the first unit starts (its doc comment included), so no text is stored
+    // twice, and its range covers exactly its non-blank lines.
     if (topLevelNodes.length > 0 && topLevelNodes[0].start > 1) {
       const headerLines = content.split('\n').slice(0, topLevelNodes[0].start - 1);
-      const headerText = headerLines.join('\n').trim();
+      const first = headerLines.findIndex((l) => l.trim() !== '');
+      let last = headerLines.length - 1;
+      while (last >= 0 && headerLines[last].trim() === '') last--;
+      const headerText = first < 0 ? '' : headerLines.slice(first, last + 1).join('\n').trimEnd();
       if (headerText && estimateTokens(headerText) > 50) {
         chunks.push({
-          id: hashId(file.relativePath, 1),
+          id: hashId(file.relativePath, first + 1),
           content: headerText,
           filePath: file.relativePath,
           language: file.language,
           module: file.module,
           chunkType: 'imports',
           symbolName: 'file-header',
-          startLine: 1,
-          endLine: topLevelNodes[0].start - 1,
+          startLine: first + 1,
+          endLine: last + 1,
           lastModified: file.lastModified,
         });
       }

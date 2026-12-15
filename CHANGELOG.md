@@ -18,6 +18,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from elsewhere; file text is never parsed as HTML.
 - `searchHost` (`SEARCH_HOST`): the address the HTTP server listens on.
 
+### Fixed
+- **A TypeScript or JavaScript chunk's line range now matches its text.** The text took every
+  comment and blank line since the previous statement, but `startLine` pointed at the keyword
+  after them, so a hit's range left out its own doc comment (`platformAccess.ts:145-210` held
+  81 lines of text for a 66-line range). In ultravisit's TypeScript, 14,425 of 33,709 chunks
+  were affected. Long declarations split into pieces had every piece's range shifted by the
+  same amount, and the file header repeated the first declaration's doc comment.
+- **Only the comments that belong to a declaration go with it**: the doc comment or `//` lines
+  directly above it. A comment separated from it by a blank line (a section banner, a
+  file-level note), or at the end of the previous statement's line, no longer joins its chunk.
+  In ultravisit that leaves out about 2% of comment text, nearly all section banners.
+- Files that start with a byte-order mark no longer lose the last character of every chunk.
+- **`.tsx` and `.jsx` files are parsed as TSX/JSX.** They were parsed as plain TypeScript, so
+  JSX misled the parser and many components were cut short (`ResetPasswordPage` in a Next.js
+  page ended 4 lines before its closing brace). `.js` files are parsed as JavaScript.
+- A comment after a declaration on its last line (`'fixed'; // why`) stays in its chunk.
+
+### Notes
+- Ranges are fixed as files are re-indexed. To fix them all at once, run
+  `codesearch index --full`: chunks whose text didn't change come from the embedding cache, so
+  only chunks whose comments changed are embedded again. `.tsx` files now yield more chunks
+  (in ultravisit, 37,845 TypeScript chunks instead of 33,579), and those new chunks are embedded too.
+
 ### Changed
 - **Security: the HTTP server listens on 127.0.0.1 only** (was every interface, `*:7700`). Set
   `searchHost` / `SEARCH_HOST` to listen elsewhere. Anything that reached port 7700 from another

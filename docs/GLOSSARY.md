@@ -13,6 +13,15 @@ lines) that is embedded and stored as one row. Search returns chunks. Made in
 start line, its id changes, which is why the old chunk has to be deleted separately (see
 *replace one file at a time*).
 
+**Leading comment.** A comment written directly above a declaration, saying what it is for:
+a doc comment (`/** … */`) or a run of `//` lines, with no blank line between it and the
+declaration. The chunker puts it in the declaration's chunk and starts the chunk's line range at
+it ([`src/chunker.ts`](../src/chunker.ts), `chunkStartPos`).
+
+**Byte-order mark (BOM).** An invisible character (U+FEFF) some editors put at the very start of
+a text file. TypeScript leaves it out when it parses the file, so positions it reports are one
+character off from the file's own text unless the chunker reads the parser's copy.
+
 **Collection.** The table in Milvus that holds one index: one row per chunk, with its vector
 and text. Named by `collectionName` in `.codesearchrc.json`.
 
