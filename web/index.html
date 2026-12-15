@@ -136,7 +136,8 @@ h2.section .n { color: var(--muted); font-weight: 400; font-size: 14px; }
   <div class="status" id="statusLine"></div>
   <div id="results"></div>
   <div class="help" id="help">
-    Score bands: <b>strong</b> ≥ 0.75, <b>check</b> 0.55–0.75 (read it before trusting it), <b>noise</b> below 0.55.
+    <span id="bandHelp">Score bands: <b>strong</b> ≥ 0.75, <b>check</b> 0.55–0.75 (read it before trusting it), <b>noise</b> below 0.55.</span>
+    Rank says more than the score.
     Click a result's code to see more of the file around it.
     The same search over HTTP: <code>POST /search</code> with <code>format: "json"</code>.
   </div>
@@ -159,8 +160,11 @@ async function api(path, body) {
   return json.data;
 }
 
-// 0.75 and above: strong; 0.55 to 0.75: check before trusting; below 0.55: noise.
-function band(score) { return score >= 0.75 ? "strong" : score >= 0.55 ? "check" : "noise"; }
+// Each model scores on its own scale, so the bands come from /stats (the collection's model, or
+// scoreBands in the rc file). These are nomic-embed-text's, used until /stats answers.
+let BANDS = { strong: 0.75, check: 0.55 };
+function band(score) { return score >= BANDS.strong ? "strong" : score >= BANDS.check ? "check" : "noise"; }
+function bandsText() { return `strong ≥ ${BANDS.strong}; check ${BANDS.check}–${BANDS.strong}; noise < ${BANDS.check}`; }
 
 function statusText(h) {
   if (!h.status || h.status === "current") return null;
@@ -192,6 +196,12 @@ async function loadStats() {
     parts.push(s.trackingPaused ? el("span", "paused", "paused: " + s.trackingPaused) : el("span", null, "tracking active"));
   } else {
     parts.push(el("span", null, "no tracked branch"));
+  }
+  if (s.scoreBands) {
+    BANDS = s.scoreBands;
+    const help = $("bandHelp");
+    help.replaceChildren("Score bands for this model: ", el("b", null, "strong"), ` ≥ ${BANDS.strong}, `, el("b", null, "check"),
+      ` ${BANDS.check}–${BANDS.strong} (read it before trusting it), `, el("b", null, "noise"), ` below ${BANDS.check}.`);
   }
   box.className = "stats";
   box.replaceChildren(...parts);
@@ -258,7 +268,7 @@ function renderHit(h, i) {
   if (h.symbolName) top.append(el("span", "chip sym", h.symbolName));
   const b = band(h.score);
   const score = el("span", "chip band-" + b, `${h.score.toFixed(3)} · ${b}`);
-  score.title = "Similarity to the query. strong ≥ 0.75; check 0.55–0.75; noise < 0.55.";
+  score.title = "Similarity to the query. " + bandsText() + ".";
   top.append(score);
   if (h.rankScore != null) {
     const r = el("span", "chip", `ranked as ${h.rankScore.toFixed(3)}`);
@@ -385,8 +395,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) { e.preventDefault(); $("q").focus(); $("q").select(); }
 });
 
-loadStats();
-route();
+// Stats first: a search in the URL is labelled with this model's bands.
+loadStats().then(route);
 </script>
 </body>
 </html>

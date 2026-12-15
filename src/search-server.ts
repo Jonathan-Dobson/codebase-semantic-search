@@ -11,6 +11,7 @@ import { readFileSlice, READ_MAX_RANGE, READ_MAX_FILE_SIZE } from './read-clip.j
 import { parseIgnore } from './ignore.js';
 import { runSearch, presentSearch, parseScope, parseStatusFilter, ScopeError } from './search-run.js';
 import { unknownFieldsError } from './search-params.js';
+import { scoreBandsFor } from './model.js';
 
 // Cap on batch ids per /clips request. Keeps response payloads bounded
 // even if a caller dumps the entire store into one request.
@@ -165,6 +166,7 @@ export function createApp(): Express {
           embeddingDimensions: recorded.settings.embeddingDimensions,
           documentPrefix: recorded.settings.documentPrefix,
           queryPrefix: recorded.settings.queryPrefix,
+          scoreBands: scoreBandsFor(recorded.settings.embeddingModel, CONFIG.scoreBands),
           modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
           ...trackingStats(),
         },

@@ -495,6 +495,23 @@ chunk and every query. If you leave the prefixes unset, the model's own are used
 
 An empty string (`"documentPrefix": ""`) means no prefix.
 
+**Score bands depend on the model too.** Each model scores on its own scale, so how far to trust a
+hit's score differs. `/stats`, `codebase_stats` and the search page use the bands of the model the
+collection was built with; `scoreBands` in the rc file (`{ "strong": 0.65, "check": 0.5 }`)
+overrides them:
+
+| Model | strong | check | noise |
+|---|---|---|---|
+| `nomic-embed-text` | ≥ 0.75 | 0.55–0.75 | < 0.55 |
+| `embeddinggemma` | ≥ 0.65 | 0.50–0.65 | < 0.50 |
+| anything else | ≥ 0.75 | 0.55–0.75 | < 0.55 (never measured: set `scoreBands`) |
+
+The `embeddinggemma` bands were measured on 2026-12-15 on a 50,000-chunk index with the same 26
+queries: right answers scored 0.52–0.74 (median 0.60), wrong hits in the top ten had a median of
+0.55, and no right answer scored below 0.50. 0.65 holds 31% of right answers and 5% of wrong
+top-ten hits. The `nomic-embed-text` bands date from 0.1 and separate right from wrong poorly:
+there, wrong top-ten hits reached 0.75 more often than right ones. Rank says more than the score.
+
 **`embeddinggemma` finds the right code more often.** On 2026-12-14 the two models were
 compared on 5,567 chunks of a real TypeScript repository, using 26 queries that each have
 one known right answer:
@@ -592,8 +609,8 @@ searched (collection, embedding model and prefixes, chunk count, tracked branch,
 and whether tracking is paused), which matters when more than one collection is built from the
 same project. The form has every `/search` filter: `scope` (both shows two sections), number
 of results, `language`, `module`, `chunk_type`, `status` and `ignore` (type `none` to search
-everything). Each hit shows its path and lines, symbol, score with its band (0.75 or above
-strong, 0.55 to 0.75 check, below 0.55 noise) and any status label. Clicking a hit's code reads
+everything). Each hit shows its path and lines, symbol, score with its band (the model's
+[score bands](#embedding-model-and-prefixes), from `/stats`) and any status label. Clicking a hit's code reads
 more of the file around it through `POST /read`. The page is one HTML file in `web/` with no
 libraries and nothing loaded from elsewhere; file text is only ever shown as text.
 
@@ -745,8 +762,9 @@ as before; only the body is structured instead of rendered.
 `score`, `startLine`, `endLine`, `content`. The `chunkType`, `module`,
 `language` fields are **opt-in** via `include` (see below).
 
-- `score` is 0..1 cosine similarity — ≥0.75 = strong, 0.55–0.75 = review,
-  <0.55 = likely noise.
+- `score` is 0..1 cosine similarity. Its bands depend on the model: for
+  `nomic-embed-text` ≥0.75 = strong, 0.55–0.75 = review, <0.55 = likely noise;
+  for `embeddinggemma` 0.65 and 0.50. `GET /stats` gives them as `scoreBands`.
 - `id` is a **short numeric handle** assigned at search time. Pass it to
   `GET /clip/:id` (or `/clips`) to fetch the full text without re-encoding
   the path + line range.
@@ -876,7 +894,8 @@ default `top_k: 100` you're already at the maximum candidate pool;
 tighten the query (or use `min_score_diff` for a relative cutoff)
 instead of pushing `top_k` higher — it can't go above 100.
 
-Recommended bands:
+Recommended bands (`scoreBands` in `GET /stats`; these are `nomic-embed-text`'s,
+`embeddinggemma`'s are 0.65 and 0.50):
 - **0.75+** — strong, relevant matches; safe to act on.
 - **0.55–0.75** — worth reviewing; context may help disambiguate.
 - **< 0.55** — likely noise; widen the query or add filters instead of
