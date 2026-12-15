@@ -180,10 +180,18 @@ This is a chunky tool. Don't `up` it on a half-full laptop without expecting:
 - **Disk** — ~600 MB of Docker images + a few GB per project for the Milvus
   index volume (`<project>_milvus_data`). First time is the biggest.
 - **Ports (defaults)** — `19530` Milvus gRPC, `9091` Milvus metrics, `9000`/`9001`
-  MinIO API/console, `7700` HTTP API. (etcd + MinIO are internal
-  dependencies of Milvus — they're reachable between containers on the
-  `search-network` bridge, not from the host.) All overridable via
+  MinIO API/console, `7700` HTTP API, all on 127.0.0.1 only. (etcd is reachable only
+  between containers on the `search-network` bridge.) All overridable via
   `.codesearchrc.json` or env vars (`MILVUS_PORT`, `SEARCH_PORT`, etc.).
+- **Network exposure** — Milvus has no authentication, so the bundled compose file publishes
+  its ports and MinIO's on `127.0.0.1`. Docker would otherwise publish them on every
+  interface, past the host firewall. Set `CODESEARCH_BIND_IP=0.0.0.0` only if another machine
+  must reach the stack. MinIO's username and password default to `minioadmin`; to change them,
+  set `CODESEARCH_MINIO_USER` and `CODESEARCH_MINIO_PASSWORD` before the stack is first created
+  and keep them set for every `up` (compose passes the same pair to Milvus). A project created
+  before this change keeps its old compose file: `codesearch init --force` replaces it, and
+  overwrites `.codesearchrc.json` too, so copy only `docker-compose.search.yml` if you have
+  local edits.
 - **First-run time** — ~45s on Apple Silicon (the bundled Milvus image is
   multi-arch, so Apple Silicon gets **native** `linux/arm64` execution — no
   QEMU emulation), plus 30–60s for the initial index build depending on

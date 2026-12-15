@@ -180,6 +180,12 @@ machine. A server listening there can't be reached from other computers.
 127.0.0.1 unless `searchHost` (or `SEARCH_HOST`) says otherwise; `0.0.0.0` would mean every
 network the machine is on.
 
+**Published port.** A container's port that Docker makes reachable from the host
+(`ports:` in a Compose file). Published with no address, it listens on every network the
+machine is on, and Docker's own firewall rules let it through even when the host firewall
+would block it. The bundled Compose file publishes Milvus's and MinIO's ports on 127.0.0.1
+unless `CODESEARCH_BIND_IP` says otherwise ([`docker-compose.search.yml`](../docker-compose.search.yml)).
+
 **Host header.** The part of an HTTP request naming the host name the client asked for. The
 HTTP server refuses any request whose Host isn't a loopback name (or `searchHost`).
 
@@ -198,6 +204,26 @@ load or run. The search page's policy lets it load nothing from other sites.
 
 **Milvus.** The vector database that stores the chunks and finds the nearest ones to a
 query. Runs locally in Docker on port 19530.
+
+**Filter expression.** The condition a Milvus search, query or delete applies to stored
+fields, written as text: `module == "core" && language == "typescript"`. A value pasted into
+that text unescaped can change its meaning (a `module` of `x" || module != "` matches every row).
+
+**Filter templating (`exprValues`).** Writing a filter expression with named placeholders
+(`module == {module}`) and passing the values separately, in the request's `exprValues`. Milvus
+fills them in as values, never as expression text, so quotes and backslashes in them are
+harmless. Every filter value codesearch sends goes this way ([`src/milvus.ts`](../src/milvus.ts)).
+
+**Docker Compose.** Docker's tool for running several containers together from one file. The
+bundled [`docker-compose.search.yml`](../docker-compose.search.yml) runs Milvus with the two
+services it needs, etcd and MinIO.
+
+**etcd.** A small key-value store Milvus uses for its own metadata (which collections exist,
+where their data is). Reachable only from the other containers.
+
+**MinIO.** A storage server that speaks Amazon S3's protocol. Milvus keeps its data files in it.
+Its username and password default to `minioadmin`; `CODESEARCH_MINIO_USER` and
+`CODESEARCH_MINIO_PASSWORD` change them for both MinIO and Milvus.
 
 **Ollama.** A local server that runs embedding models (port 11434). The indexer calls its
 `/api/embed` endpoint, which takes a list of texts (`input`) and returns one vector each.

@@ -1,3 +1,11 @@
+# Ports are published on 127.0.0.1 only. Docker publishes a port with no host IP on every
+# interface and its rules bypass the host firewall, so Milvus (no authentication) and MinIO would
+# be reachable from the network. Set CODESEARCH_BIND_IP=0.0.0.0 only if another machine must
+# reach this stack.
+#
+# MinIO's credentials default to MinIO's own (minioadmin). Milvus is given the same pair. To
+# change them, set CODESEARCH_MINIO_USER and CODESEARCH_MINIO_PASSWORD before the stack is first
+# created, and keep them set for every later `up`.
 services:
   etcd:
     image: quay.io/coreos/etcd:v3.5.16
@@ -20,11 +28,11 @@ services:
   minio:
     image: minio/minio:RELEASE.2024-01-01T16-36-33Z
     environment:
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      MINIO_ROOT_USER: ${CODESEARCH_MINIO_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${CODESEARCH_MINIO_PASSWORD:-minioadmin}
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${CODESEARCH_BIND_IP:-127.0.0.1}:${MINIO_API_PORT:-9000}:9000"
+      - "${CODESEARCH_BIND_IP:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/minio_data
     command: minio server /minio_data --console-address ":9001"
@@ -48,9 +56,11 @@ services:
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${CODESEARCH_MINIO_USER:-minioadmin}
+      MINIO_SECRET_ACCESS_KEY: ${CODESEARCH_MINIO_PASSWORD:-minioadmin}
     ports:
-      - "${MILVUS_PORT:-19530}:19530"
-      - "${MILVUS_METRICS_PORT:-9091}:9091"
+      - "${CODESEARCH_BIND_IP:-127.0.0.1}:${MILVUS_PORT:-19530}:19530"
+      - "${CODESEARCH_BIND_IP:-127.0.0.1}:${MILVUS_METRICS_PORT:-9091}:9091"
     volumes:
       - milvus_data:/var/lib/milvus
     depends_on:

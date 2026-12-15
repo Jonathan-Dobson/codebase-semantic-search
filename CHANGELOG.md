@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Filter values can't change a filter.** `module`, `language` and `chunk_type` from MCP and
+  HTTP callers were pasted into the Milvus filter expression unescaped, so a value such as
+  `x" || module != "` matched every row. File paths in deletes had the same flaw (a path with a
+  `"` broke the delete). Every filter value now goes to Milvus as a placeholder value
+  (`exprValues`, filter templating), which Milvus 2.5.5 supports. Deleting files sends 500 paths
+  per request instead of one request per file.
+- **The compose stack listens on 127.0.0.1.** `docker-compose.search.yml` published Milvus
+  (19530, 9091) and MinIO (9000, 9001) on every interface, where Docker's rules bypass the host
+  firewall. They are now published on `127.0.0.1`; `CODESEARCH_BIND_IP` changes that. MinIO's
+  credentials are configurable (`CODESEARCH_MINIO_USER`, `CODESEARCH_MINIO_PASSWORD`, default
+  `minioadmin` as before) and passed to Milvus as well. Existing projects keep their old compose
+  file until it is replaced (`codesearch init --force`).
+
 ## [0.10.0] - 2026-12-15
 
 ### Changed
