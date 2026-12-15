@@ -255,23 +255,28 @@ export async function upsertChunks(
   }
 }
 
+/*
+ * Values never go into a filter expression as text: the expression names a placeholder
+ * (`file_path == {path}`) and Milvus takes the value from `exprValues` (filter templating),
+ * so a quote or backslash in a path, or a crafted `module` argument, is only ever a value.
+ */
+
+/** Values per delete request. */
+const DELETE_BATCH = 500;
+
 export async function deleteByFilePaths(filePaths: string[]): Promise<void> {
   const milvus = getMilvusClient();
   const collectionName = CONFIG.collectionName;
 
   if (filePaths.length === 0) return;
 
-  for (const fp of filePaths) {
+  for (let i = 0; i < filePaths.length; i += DELETE_BATCH) {
     await milvus.delete({
       collection_name: collectionName,
-      filter: `file_path == "${fp}"`,
+      filter: 'file_path in {paths}',
+      exprValues: { paths: filePaths.slice(i, i + DELETE_BATCH) },
     });
   }
-}
-
-/** A string literal for a Milvus filter expression. */
-function quote(value: string): string {
-  return JSON.stringify(value);
 }
 
 /** Ids of every chunk stored for one file. Strong consistency so rows written moments ago count. */
@@ -279,7 +284,8 @@ export async function idsForFile(filePath: string): Promise<string[]> {
   const milvus = getMilvusClient();
   const res = await milvus.query({
     collection_name: CONFIG.collectionName,
-    filter: `file_path == ${quote(filePath)}`,
+    filter: 'file_path == {path}',
+    exprValues: { path: filePath },
     output_fields: ['id'],
     consistency_level: 'Strong' as any,
   });
@@ -289,11 +295,11 @@ export async function idsForFile(filePath: string): Promise<string[]> {
 export async function deleteByIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const milvus = getMilvusClient();
-  for (let i = 0; i < ids.length; i += 500) {
-    const slice = ids.slice(i, i + 500);
+  for (let i = 0; i < ids.length; i += DELETE_BATCH) {
     await milvus.delete({
       collection_name: CONFIG.collectionName,
-      filter: `id in [${slice.map(quote).join(', ')}]`,
+      filter: 'id in {ids}',
+      exprValues: { ids: ids.slice(i, i + DELETE_BATCH) },
     });
   }
 }
@@ -338,6 +344,35 @@ export interface SearchFilters {
   only?: string;
 }
 
+/**
+ * The filter for a search: `module`, `language` and `chunk_type` (which arrive from MCP and HTTP
+ * callers) as placeholders with their values in `exprValues`, never pasted into the expression.
+ * The ignore and `only` parts are built by ignore.ts, which escapes them itself.
+ */
+export function buildSearchFilter(filters?: SearchFilters): { filter?: string; exprValues?: Record<string, string> } {
+  const parts: string[] = [];
+  const values: Record<string, string> = {};
+  if (filters?.module) {
+    parts.push('module == {module}');
+    values.module = filters.module;
+  }
+  if (filters?.language) {
+    parts.push('language == {language}');
+    values.language = filters.language;
+  }
+  if (filters?.chunkType) {
+    parts.push('chunk_type == {chunk_type}');
+    values.chunk_type = filters.chunkType;
+  }
+  const ignoreExpr = buildIgnoreExpr(filters?.ignore ?? []);
+  if (ignoreExpr) parts.push(`(${ignoreExpr})`);
+  if (filters?.only) parts.push(`(${filters.only})`);
+  return {
+    filter: parts.length > 0 ? parts.join(' && ') : undefined,
+    exprValues: Object.keys(values).length > 0 ? values : undefined,
+  };
+}
+
 export async function searchChunks(
   queryEmbedding: number[],
   topK: number = 10,
@@ -346,16 +381,7 @@ export async function searchChunks(
   const milvus = getMilvusClient();
   const collectionName = CONFIG.collectionName;
 
-  const filterParts: string[] = [];
-  if (filters?.module) filterParts.push(`module == "${filters.module}"`);
-  if (filters?.language) filterParts.push(`language == "${filters.language}"`);
-  if (filters?.chunkType) filterParts.push(`chunk_type == "${filters.chunkType}"`);
-  const ignoreExpr = buildIgnoreExpr(filters?.ignore ?? []);
-  if (ignoreExpr) filterParts.push(`(${ignoreExpr})`);
-  if (filters?.only) filterParts.push(`(${filters.only})`);
-
-  const filterExpr =
-    filterParts.length > 0 ? filterParts.join(' && ') : undefined;
+  const { filter: filterExpr, exprValues } = buildSearchFilter(filters);
 
   const results = await milvus.search({
     collection_name: collectionName,
@@ -372,6 +398,7 @@ export async function searchChunks(
       'language',
     ],
     filter: filterExpr,
+    exprValues,
     params: { nprobe: 16 },
   });
 
