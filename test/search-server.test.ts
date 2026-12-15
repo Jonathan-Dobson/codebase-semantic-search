@@ -107,3 +107,13 @@ test('the page labels hits with the bands /stats gives, not fixed numbers', asyn
   assert.match(res.body, /score >= BANDS\.strong/);
   assert.match(res.body, /loadStats\(\)\.then\(route\)/);
 });
+
+test('POST /search with no body is a 400, not a crash (Express 5 leaves req.body undefined)', async () => {
+  const res = await request({ method: 'POST', path: '/search' });
+  assert.equal(res.status, 400);
+  assert.match(res.body, /query is required/);
+});
+
+test('listen rejects when the port is taken instead of reporting success', async () => {
+  await assert.rejects(listen(createApp(), port), /EADDRINUSE/);
+});

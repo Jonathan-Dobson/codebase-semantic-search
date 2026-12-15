@@ -296,6 +296,10 @@ Spawns a stdio MCP server (or, with `--http`, one shared HTTP server; see below)
   without re-loading the whole file.
 - `codebase_stats` — chunk count, collection name, and the embedding model, prefixes and dimensions the collection was built with (`modelRecordedBy`: `collection`, or `assumed` for a pre-0.5 collection), plus `configMatches`.
 
+Every tool has a `title` and the tool annotations `readOnlyHint: true` and
+`openWorldHint: false`: none changes anything, and none reaches outside the machine. Clients
+can use these hints, for example to skip asking before a call.
+
 ### One shared server for every session (`mcp --http`)
 
 By default each agent session spawns its own stdio server, a separate Node

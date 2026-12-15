@@ -21,6 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `minioadmin` as before) and passed to Milvus as well. Existing projects keep their old compose
   file until it is replaced (`codesearch init --force`).
 
+### Changed
+- **Express 5.** The search server moves from Express 4 to 5, the version the MCP SDK already
+  ran MCP over HTTP on; one copy of Express is installed instead of two, and `@types/express`
+  (already 5) now matches.
+- **MCP SDK 1.32.2** (was 1.29.0). The tools are registered with `registerTool` (`tool()` is
+  deprecated) and each now has a `title` and the annotations `readOnlyHint: true`,
+  `openWorldHint: false`. Their input schemas are unchanged.
+- `@zilliz/milvus2-sdk-node` floor raised from `^2.4.9` to `^2.6.17`, the version installed.
+- `tsconfig.json` sets `"types": ["node"]`, which TypeScript 6 requires (it no longer includes
+  every `@types` package by default).
+
+### Fixed
+- **A taken port is an error.** `serve` and `mcp --http` reported themselves ready when their
+  port was already in use: Express 5 passes the listen error to the callback rather than
+  throwing it. Both now exit with `EADDRINUSE`. (`mcp --http` already ran on Express 5, so it
+  had this bug in 0.10.0.)
+- `POST /search` with no JSON body answers 400 ("query is required") instead of 500.
+
 ## [0.10.0] - 2026-12-15
 
 ### Changed
