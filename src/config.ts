@@ -65,6 +65,11 @@ const DEFAULTS = {
    */
   documentPrefix: '' as string,
   queryPrefix: '' as string,
+  /**
+   * Score bands for the search page and stats, `{ "strong": 0.65, "check": 0.5 }`. Unset means
+   * the bands of the model the collection was built with (MODEL_SCORE_BANDS in model.ts).
+   */
+  scoreBands: undefined as { strong: number; check: number } | undefined,
   milvusHost: '127.0.0.1',
   milvusPort: 19530,
   collectionName: 'codebase_chunks',

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Score bands depend on the model.** `embeddinggemma` scores on a lower scale than
+  `nomic-embed-text`, so the fixed 0.75 / 0.55 bands labelled no `embeddinggemma` hit strong and
+  put some right answers in noise. Measured on 2026-12-15 (a 50,000-chunk index, 26 queries with
+  known answers), its right answers scored 0.52–0.74 (median 0.60) and its wrong top-ten hits had
+  a median of 0.55. Its bands are now strong ≥ 0.65 and check ≥ 0.50; `nomic-embed-text` keeps
+  0.75 / 0.55, and so does any other model until it is measured.
+- `GET /stats` and `codebase_stats` return `scoreBands` for the collection's model, and the search
+  page labels hits with them. `scoreBands` in the rc file (`{ "strong": …, "check": … }`)
+  overrides them; an invalid value is ignored.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

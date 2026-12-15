@@ -100,3 +100,10 @@ test('a POST from a page on another origin is refused; same-origin and no-origin
   const curl = await request({ method: 'POST', path: '/read', body });
   assert.equal(curl.status, 200);
 });
+
+test('the page labels hits with the bands /stats gives, not fixed numbers', async () => {
+  const res = await request({ path: '/' });
+  assert.match(res.body, /BANDS = s\.scoreBands/);
+  assert.match(res.body, /score >= BANDS\.strong/);
+  assert.match(res.body, /loadStats\(\)\.then\(route\)/);
+});

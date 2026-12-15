@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   defaultPrefixes,
+  scoreBandsFor,
   compareSettings,
   legacySettings,
   settingsToProperties,
@@ -49,4 +50,16 @@ test('the mismatch error names the differences and the ways out', () => {
   assert.match(err.message, /model: collection "nomic-embed-text", config "embeddinggemma"/);
   assert.match(err.message, /before 0\.5\.0/);
   assert.match(err.message, /codesearch index --full/);
+});
+
+test('score bands are per model, whatever the tag; others get nomic\'s', () => {
+  assert.deepEqual(scoreBandsFor('nomic-embed-text'), { strong: 0.75, check: 0.55 });
+  assert.deepEqual(scoreBandsFor('embeddinggemma:latest'), { strong: 0.65, check: 0.5 });
+  assert.deepEqual(scoreBandsFor('mxbai-embed-large'), { strong: 0.75, check: 0.55 });
+});
+
+test('a valid scoreBands override wins; an invalid one is ignored', () => {
+  assert.deepEqual(scoreBandsFor('embeddinggemma', { strong: 0.7, check: 0.45 }), { strong: 0.7, check: 0.45 });
+  assert.deepEqual(scoreBandsFor('embeddinggemma', { strong: 0.4, check: 0.6 }), { strong: 0.65, check: 0.5 });
+  assert.deepEqual(scoreBandsFor('embeddinggemma', { strong: '0.7' }), { strong: 0.65, check: 0.5 });
 });

@@ -20,7 +20,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { ensureCollection, getCollectionStats, getRecordedModel } from './milvus.js';
-import { compareSettings } from './model.js';
+import { compareSettings, scoreBandsFor } from './model.js';
 import { trackingStats } from './track.js';
 import { CONFIG, configuredModel } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
@@ -370,6 +370,7 @@ export function createMcpServer(): McpServer {
                   embeddingDimensions: recorded.settings.embeddingDimensions,
                   documentPrefix: recorded.settings.documentPrefix,
                   queryPrefix: recorded.settings.queryPrefix,
+                  scoreBands: scoreBandsFor(recorded.settings.embeddingModel, CONFIG.scoreBands),
                   modelRecordedBy: recorded.source === 'collection' ? 'collection' : 'assumed (built before 0.5.0)',
                   configMatches: compareSettings(recorded.settings, configured).length === 0,
                   ...trackingStats(),

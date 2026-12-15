@@ -167,8 +167,10 @@ searching by hand: a search box, the search filters, and a header saying which c
 model and branch it is searching. It uses the server's own `/stats`, `/search` and `/read`
 ([`web/index.html`](../web/index.html)).
 
-**Score band.** A rough reading of a hit's similarity score: 0.75 or above is *strong*,
-0.55 to 0.75 is *check* (read it before relying on it), below 0.55 is *noise*. The search page
+**Score band.** A rough reading of a hit's similarity score: *strong*, *check* (read it before
+relying on it) or *noise*. Each embedding model scores on its own scale, so the cut-offs are per
+model: 0.75 and 0.55 for `nomic-embed-text`, 0.65 and 0.50 for `embeddinggemma` (measured on
+2026-12-15). `scoreBands` in the rc file overrides them. `/stats` reports them and the search page
 colours each hit by its band.
 
 **Loopback (127.0.0.1, `localhost`, `::1`).** The network address that only reaches the same

@@ -27,6 +27,37 @@ export const MODEL_PREFIXES: Record<string, { documentPrefix: string; queryPrefi
   embeddinggemma: { documentPrefix: 'title: none | text: ', queryPrefix: 'task: code retrieval | query: ' },
 };
 
+/**
+ * How far to trust a hit's similarity score: `strong` and above is a strong match, `check` up to
+ * `strong` needs reading, below `check` is noise. Each model scores on its own scale, so the
+ * bands are per model. Measured on 2026-12-15 against a 50,000-chunk index with 26 queries whose
+ * right answers were known:
+ * - nomic-embed-text: right answers scored 0.68–0.85. 0.75 / 0.55 are the bands since 0.1; they
+ *   separate right from wrong poorly (wrong top-10 hits reached 0.75 more often than right ones).
+ * - embeddinggemma: right answers 0.52–0.74 (median 0.60), wrong top-10 hits median 0.55, nothing
+ *   right below 0.50. Strong 0.65 (31% of right answers, 5% of wrong top-10 hits), check 0.50.
+ * Other models get nomic's bands, which were never measured for them; set `scoreBands` in the rc
+ * file.
+ */
+export interface ScoreBands {
+  strong: number;
+  check: number;
+}
+
+export const MODEL_SCORE_BANDS: Record<string, ScoreBands> = {
+  'nomic-embed-text': { strong: 0.75, check: 0.55 },
+  embeddinggemma: { strong: 0.65, check: 0.5 },
+};
+
+/** The rc file's `scoreBands` when it is valid (0 <= check <= strong <= 1), else the model's. */
+export function scoreBandsFor(model: string, override?: unknown): ScoreBands {
+  const o = override as Partial<ScoreBands> | undefined;
+  if (o && typeof o.strong === 'number' && typeof o.check === 'number' && o.check >= 0 && o.check <= o.strong && o.strong <= 1) {
+    return { strong: o.strong, check: o.check };
+  }
+  return MODEL_SCORE_BANDS[modelFamily(model)] ?? MODEL_SCORE_BANDS['nomic-embed-text'];
+}
+
 /** `nomic-embed-text:latest` → `nomic-embed-text`; `library/embeddinggemma:300m` → `embeddinggemma`. */
 export function modelFamily(model: string): string {
   return model.split('/').pop()!.split(':')[0];
