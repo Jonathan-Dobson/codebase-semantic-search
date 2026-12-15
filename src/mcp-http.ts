@@ -77,7 +77,8 @@ export async function startMcpHttpServer(port: number = CONFIG.mcpPort): Promise
   await ensureCollection();
   const { app } = createMcpHttpApp();
   await new Promise<void>((resolve, reject) => {
-    app.listen(port, '127.0.0.1', () => resolve()).on('error', reject);
+    // Express 5 passes a listen error (EADDRINUSE, say) to this callback instead of throwing.
+    app.listen(port, '127.0.0.1', (err?: Error) => (err ? reject(err) : resolve()));
   });
   console.error(
     `[mcp] ${CONFIG.mcpServerName} ready (collection: ${CONFIG.collectionName}, transport: http://127.0.0.1:${port}/mcp)`,

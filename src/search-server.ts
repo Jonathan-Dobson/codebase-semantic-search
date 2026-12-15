@@ -178,7 +178,9 @@ export function createApp(): Express {
 
   app.post('/search', async (req, res) => {
     try {
-      const unknownFields = unknownFieldsError(req.body);
+      // Express 5 leaves req.body undefined when no JSON body was sent.
+      const body = req.body ?? {};
+      const unknownFields = unknownFieldsError(body);
       if (unknownFields) {
         res.status(400).json({ success: false, error: unknownFields });
         return;
@@ -197,7 +199,7 @@ export function createApp(): Express {
         ignore,
         scope,
         status,
-      } = req.body;
+      } = body;
 
       if (!query || typeof query !== 'string') {
         res
@@ -583,8 +585,8 @@ async function resolveBatch(ids: number[]): Promise<{
 /** Listen on `searchHost` (127.0.0.1 unless configured otherwise). Resolves once listening. */
 export function listen(app: Express, port: number = CONFIG.searchPort, host: string = CONFIG.searchHost): Promise<Server> {
   return new Promise((resolve, reject) => {
-    const server = app.listen(port, host, () => resolve(server));
-    server.on('error', reject);
+    // Express 5 passes a listen error (EADDRINUSE, say) to this callback instead of throwing.
+    const server = app.listen(port, host, (err?: Error) => (err ? reject(err) : resolve(server)));
   });
 }
 

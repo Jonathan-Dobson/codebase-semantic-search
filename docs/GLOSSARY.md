@@ -259,6 +259,15 @@ file's hashes and for `cache seed`.
 **MCP (Model Context Protocol).** The protocol agents such as Claude Code use to call this
 package's search tools.
 
+**Tool annotations.** Hints an MCP server gives about each tool, which clients may use to
+decide whether to ask before calling it. `readOnlyHint: true` says the tool changes nothing;
+`openWorldHint: false` says it reaches nothing outside the machine. Every codesearch tool sets
+both ([`src/mcp-server.ts`](../src/mcp-server.ts)).
+
+**Express.** The Node web framework both HTTP servers use: the search server
+([`src/search-server.ts`](../src/search-server.ts)) and MCP over HTTP, which the MCP SDK builds on
+it. codesearch uses Express 5, the version the MCP SDK itself depends on, so one copy is installed.
+
 ## Git
 
 **Git dir.** The folder where git keeps its own data: `.git` in a normal checkout. In a

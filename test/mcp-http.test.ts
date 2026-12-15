@@ -75,3 +75,17 @@ test('a foreign Host header is refused (DNS rebinding protection)', async () => 
   assert.equal(status, 403);
   assert.equal(sessionCount(), 0);
 });
+
+test('every tool has a title and says it only reads', async () => {
+  const { client, transport } = await connect();
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 4);
+  for (const t of tools) {
+    assert.ok(t.title, `${t.name} has no title`);
+    assert.deepEqual(t.annotations, { readOnlyHint: true, openWorldHint: false }, t.name);
+  }
+  // The input schema still reaches clients (registerTool takes the same zod shape as tool()).
+  const search = tools.find((t) => t.name === 'codebase_semantic_search')!;
+  assert.deepEqual((search.inputSchema as { required?: string[] }).required, ['query']);
+  await transport.terminateSession();
+});
