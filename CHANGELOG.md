@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `detail` on `codebase_semantic_search` and `POST /search` (markdown only): `hybrid`, the new
+  default, shows in full only the first 3 current, non-noise hits of each section and any other
+  strong-band hit, each cut to 30 lines with a pointer to `codebase_clip`; every other hit
+  (outdated, noise, further down) is one line with its id. `full` is the old output; `brief` is one
+  line per hit. Unknown values are refused (400 over HTTP).
+
+### Changed
+- **The default markdown response is shorter.** Callers that read every hit's text from the
+  markdown should pass `detail: "full"`, or use `format: "json"`, which is unchanged.
+
+### Fixed
+- A chunk containing a code fence (a markdown section with a JSON example, say) closed the
+  response's own fence early. Its fence is now longer than any backtick run in the chunk.
+
 ## [0.11.0] - 2026-12-15
 
 ### Security

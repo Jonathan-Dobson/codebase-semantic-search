@@ -9,7 +9,7 @@ import { CONFIG } from './config.js';
 import { getClip, clipStoreSize } from './clip-store.js';
 import { readFileSlice, READ_MAX_RANGE, READ_MAX_FILE_SIZE } from './read-clip.js';
 import { parseIgnore } from './ignore.js';
-import { runSearch, presentSearch, parseScope, parseStatusFilter, ScopeError } from './search-run.js';
+import { runSearch, presentSearch, parseScope, parseStatusFilter, parseDetail, ScopeError } from './search-run.js';
 import { unknownFieldsError } from './search-params.js';
 import { scoreBandsFor } from './model.js';
 
@@ -199,6 +199,7 @@ export function createApp(): Express {
         ignore,
         scope,
         status,
+        detail,
       } = body;
 
       if (!query || typeof query !== 'string') {
@@ -244,6 +245,12 @@ export function createApp(): Express {
       const statusResult = parseStatusFilter(status);
       if (!statusResult.ok) {
         res.status(400).json({ success: false, error: statusResult.error });
+        return;
+      }
+
+      const detailResult = parseDetail(detail);
+      if (!detailResult.ok) {
+        res.status(400).json({ success: false, error: detailResult.error });
         return;
       }
 
@@ -323,6 +330,7 @@ export function createApp(): Express {
         query,
         topK,
         format: responseFormat,
+        detail: detailResult.detail,
         include: includedFields,
         clipStoreSize: clipStoreSize(),
       });

@@ -16,7 +16,8 @@ import { CONFIG } from './config.js';
 import { putClip } from './clip-store.js';
 import { resolveIgnore, describeIgnore, patternToMatchExpr, type ResolvedIgnore } from './ignore.js';
 import { StatusResolver, resolveStatusRules, statusLabel, type FileStatus } from './status.js';
-import { renderSearchMarkdown, type MarkdownHit } from './render-search.js';
+import { renderSearchMarkdown, DETAILS, type Detail, type MarkdownHit } from './render-search.js';
+import { scoreBandsFor } from './model.js';
 
 export const DEFAULT_MIN_SCORE_DIFF = 0.1;
 export const SCOPES = ['code', 'docs', 'both'] as const;
@@ -92,6 +93,13 @@ export function parseScope(v: unknown): { ok: true; scope?: Scope } | { ok: fals
   if (v === undefined || v === null) return { ok: true };
   if (typeof v === 'string' && (SCOPES as readonly string[]).includes(v)) return { ok: true, scope: v as Scope };
   return { ok: false, error: `scope must be one of ${SCOPES.join(', ')}` };
+}
+
+/** Validate the markdown detail level; undefined = hybrid. */
+export function parseDetail(v: unknown): { ok: true; detail: Detail } | { ok: false; error: string } {
+  if (v === undefined || v === null) return { ok: true, detail: 'hybrid' };
+  if (typeof v === 'string' && (DETAILS as readonly string[]).includes(v)) return { ok: true, detail: v as Detail };
+  return { ok: false, error: `detail must be one of ${DETAILS.join(', ')}` };
 }
 
 /** Validate the status filter; undefined = any. */
@@ -213,7 +221,15 @@ export async function runSearch(input: RunSearchInput): Promise<RunSearchOutput>
 /** The result as one markdown document or a JSON payload; both servers use it. */
 export function presentSearch(
   out: RunSearchOutput,
-  opts: { query: string; topK: number; format: 'markdown' | 'json'; include: Set<string>; clipStoreSize: number },
+  opts: {
+    query: string;
+    topK: number;
+    format: 'markdown' | 'json';
+    include: Set<string>;
+    clipStoreSize: number;
+    /** Markdown only; JSON always carries every hit's content. Default hybrid. */
+    detail?: Detail;
+  },
 ): { markdown: string } | { json: Record<string, unknown> } {
   const hits = out.sections.flatMap((s) => s.hits);
   const scopeLine = out.scope
@@ -248,6 +264,9 @@ export function presentSearch(
         statusFilter: out.status === 'current' ? 'status: current (outdated hits left out)' : undefined,
         clipStoreSize: opts.clipStoreSize,
         hits: mdHits,
+        detail: opts.detail ?? 'hybrid',
+        // runSearch has checked the collection was built with this model.
+        bands: scoreBandsFor(CONFIG.embeddingModel, CONFIG.scoreBands),
       }),
     };
   }

@@ -273,7 +273,9 @@ Spawns a stdio MCP server (or, with `--http`, one shared HTTP server; see below)
   0.1**, mutually exclusive with `min_score`), `include` (opt-in
   metadata fields to add to each result), `ignore` (path patterns to leave
   out; see "`ignore` — leave paths out of a search"), `format` (response format:
-  `"markdown"` default or `"json"` opt-in). **Default response is a
+  `"markdown"` default or `"json"` opt-in), `detail` (how much of each hit
+  the markdown shows: `"hybrid"` default, `"full"` or `"brief"`; see
+  "`detail` — how much of each hit"). **Default response is a
   single markdown document** with a `# Search: "..."` title and per-hit
   code fences + metadata captions. Pass `format: "json"` for the
   structured response. When `format: "json"`, default per-hit fields are
@@ -666,7 +668,8 @@ Content-Type: application/json
   "min_score_diff": 0.1,          // optional, default 0.1; mutually exclusive with min_score
   "include": ["chunkType", "module", "language"],  // optional opt-in metadata
   "ignore": ["docs/", "*.md"],    // optional path patterns to leave out; [] = nothing
-  "format": "json"                // optional response format; default "markdown"
+  "format": "json",               // optional response format; default "markdown"
+  "detail": "brief"               // optional, markdown only: "hybrid" (default), "full" or "brief"
 }
 ```
 
@@ -718,6 +721,9 @@ export class ClawbackTx extends TokenTransaction {
 src/transactions/clawback.ts:18-38 • ClawbackTx • score: 0.7353 • id: 2
 ````
 
+That example is `detail: "full"`. The default, `detail: "hybrid"`, shows only some
+hits like this and lists the rest one line each (see below).
+
 Structure:
 - **Header**: `# Search: "<query>"` followed by a one-line summary
   (`count • top_k • min_score? • min_score_diff? • included? • clip store: N`).
@@ -738,6 +744,32 @@ Metadata sits below each block as a caption, visually subordinate. JSON
 preserves typed structure but every field competes for visual weight;
 markdown gives the code the prominence it deserves and parks metadata in
 the gutter.
+
+#### `detail` — how much of each hit
+
+A full chunk costs the same whether the hit answers the question or not, and the weak, long or
+archived hits are often the longest. `detail` (markdown only) decides which hits are shown in full:
+
+| `detail` | Shown in full | Shown as one line |
+|---|---|---|
+| `hybrid` (default) | In each section, the first 3 current hits that are not noise, plus any other current hit in the strong band. Each is cut to 30 lines, followed by `… N more lines: codebase_clip <id> for the whole chunk`. | Every other hit: outdated ones (with their label), noise-band ones (marked `(noise)`), and the rest of the ranking. |
+| `full` | Every hit, whole. The output before 0.12.0. | None |
+| `brief` | None | Every hit: for a task that only needs to know where things are. |
+
+The bands are the collection's (`scoreBands`, see "Score bands"). Within a section, full hits come
+first, then one list of the others in rank order:
+
+```markdown
+---
+
+2 more, one line each (codebase_clip <id> for the text):
+
+- [ARCHIVED] docs/archive/old.md:219-232 • 10. Search infra • score: 0.4643 • rank score: 0.4179 • id: 190
+- src/utils/format.ts:12-40 • formatDate • score: 0.4512 (noise) • id: 191
+```
+
+Every hit, one line or not, gets a clip id, so its text is one `codebase_clip` call away. A chunk
+that contains a code fence of its own is wrapped in a longer fence, so it can't end the block early.
 
 #### JSON response shape
 
