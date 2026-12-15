@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-16
+
 ### Added
 - `detail` on `codebase_semantic_search` and `POST /search` (markdown only): `hybrid`, the new
   default, shows in full only the first 3 current, non-noise hits of each section and any other
