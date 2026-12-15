@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-15
+
 ### Security
 - **Filter values can't change a filter.** `module`, `language` and `chunk_type` from MCP and
   HTTP callers were pasted into the Milvus filter expression unescaped, so a value such as
