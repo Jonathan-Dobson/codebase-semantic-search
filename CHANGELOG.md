@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15
+
 ### Changed
 - **Score bands depend on the model.** `embeddinggemma` scores on a lower scale than
   `nomic-embed-text`, so the fixed 0.75 / 0.55 bands labelled no `embeddinggemma` hit strong and
