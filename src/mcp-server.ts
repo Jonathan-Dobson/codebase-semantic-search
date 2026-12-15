@@ -29,6 +29,7 @@ import { readFileSlice } from './read-clip.js';
 import { version } from './version.js';
 import { MAX_IGNORE_PATTERNS, MAX_IGNORE_PATTERN_LENGTH } from './ignore.js';
 import { runSearch, presentSearch, SCOPES, STATUS_FILTERS } from './search-run.js';
+import { DETAILS } from './render-search.js';
 
 /**
  * Every tool only reads: the index, files under the workspace root, or clips. None reaches
@@ -131,6 +132,12 @@ export function createMcpServer(): McpServer {
           .describe(
             'Response format. Default "markdown" — single document with a "# Search: ..." title, per-hit code fence, and metadata caption. Pass "json" for the structured lean response with `include` opt-in fields.',
           ),
+        detail: z
+          .enum(DETAILS)
+          .optional()
+          .describe(
+            'How much of each hit the markdown response shows. "hybrid" (default): in each section the first 3 current hits that are not noise, plus any other strong-band hit, in full (cut to 30 lines); every other hit, outdated and noise ones included, as one line with its id. "full": every hit\'s whole chunk. "brief": every hit as one line (path:lines, symbol, score, id), for when you only need to know where things are. Fetch any hit\'s text with codebase_clip. Ignored with format "json".',
+          ),
       },
       annotations: READ_ONLY,
     },
@@ -147,6 +154,7 @@ export function createMcpServer(): McpServer {
       ignore,
       scope,
       status,
+      detail,
     }) => {
       try {
         const userProvidedMinScore = min_score !== undefined;
@@ -183,6 +191,7 @@ export function createMcpServer(): McpServer {
           format: format === 'json' ? 'json' : 'markdown',
           include: new Set(include ?? []),
           clipStoreSize: clipStoreSize(),
+          detail,
         });
         return {
           content: [

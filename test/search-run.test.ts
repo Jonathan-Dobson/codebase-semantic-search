@@ -83,3 +83,77 @@ test('markdown: section headings and the label above an outdated hit', () => {
   assert.match(md, /---\n\n\[ARCHIVED, superseded by docs\/new\.md\]\n\n```markdown/);
   assert.match(md, /score: 0\.8 • rank score: 0\.72/);
 });
+
+// ---- detail: hybrid, full, brief -------------------------------------------
+
+import { fenceFor, fullHitIndexes, FULL_PER_SECTION, MAX_FULL_LINES } from '../src/render-search.js';
+import { parseDetail } from '../src/search-run.js';
+import { unknownFieldsError } from '../src/search-params.js';
+
+const bands = { strong: 0.65, check: 0.5 };
+const md = (id: number, score: number, extra: Record<string, unknown> = {}) => ({
+  id, filePath: `src/f${id}.ts`, symbolName: `s${id}`, score, startLine: 1, endLine: 2,
+  content: `body ${id}`, language: 'typescript', ...extra,
+});
+
+test('hybrid: first 3 per section in full, then strong ones; outdated and noise never', () => {
+  const hits = [
+    md(1, 0.7, { section: 'code' }), md(2, 0.6, { section: 'code' }), md(3, 0.59, { section: 'code' }),
+    md(4, 0.58, { section: 'code' }), md(5, 0.66, { section: 'code' }),
+    md(6, 0.62, { section: 'docs', label: '[ARCHIVED]' }), md(7, 0.48, { section: 'docs' }), md(8, 0.55, { section: 'docs' }),
+  ];
+  assert.equal(FULL_PER_SECTION, 3);
+  assert.deepEqual([...fullHitIndexes(hits, bands)].sort(), [0, 1, 2, 4, 7]);
+});
+
+test('hybrid markdown: full hits first, the rest as one line with id, noise marked', () => {
+  const out = renderSearchMarkdown({
+    query: 'q', count: 5, topK: 5, clipStoreSize: 5, detail: 'hybrid', bands,
+    hits: [md(1, 0.7), md(2, 0.62, { label: '[ARCHIVED]' }), md(3, 0.6), md(4, 0.58), md(5, 0.45)],
+  });
+  assert.match(out, /detail: hybrid \(3 in full\)/);
+  assert.match(out, /```typescript\nbody 1\n```/);
+  assert.doesNotMatch(out, /body 2|body 5/);
+  assert.match(out, /2 more, one line each \(codebase_clip <id> for the text\):\n\n- \[ARCHIVED\] src\/f2\.ts:1-2 • s2 • score: 0\.62 • id: 2\n- src\/f5\.ts:1-2 • s5 • score: 0\.45 \(noise\) • id: 5/);
+  // Full hits come before the list even when a one-liner outranks them.
+  assert.ok(out.indexOf('body 4') < out.indexOf('- [ARCHIVED]'));
+});
+
+test('hybrid cuts a long chunk and says how to get the rest; full does not', () => {
+  const long = Array.from({ length: MAX_FULL_LINES + 5 }, (_, i) => `line ${i + 1}`).join('\n');
+  const args = { query: 'q', count: 1, topK: 1, clipStoreSize: 1, bands, hits: [md(9, 0.7, { content: long })] };
+  const hybrid = renderSearchMarkdown({ ...args, detail: 'hybrid' });
+  assert.match(hybrid, new RegExp(`line ${MAX_FULL_LINES}\\n\`\`\``));
+  assert.doesNotMatch(hybrid, new RegExp(`line ${MAX_FULL_LINES + 1}\\b`));
+  assert.match(hybrid, /… 5 more lines: codebase_clip 9 for the whole chunk/);
+  const full = renderSearchMarkdown({ ...args, detail: 'full' });
+  assert.match(full, new RegExp(`line ${MAX_FULL_LINES + 5}\\n\`\`\``));
+});
+
+test('brief: every hit one line, no code', () => {
+  const out = renderSearchMarkdown({
+    query: 'q', count: 2, topK: 2, clipStoreSize: 2, detail: 'brief', bands,
+    hits: [md(1, 0.9, { section: 'code' }), md(2, 0.7, { section: 'docs' })],
+  });
+  assert.match(out, /detail: brief/);
+  assert.doesNotMatch(out, /```/);
+  assert.match(out, /## Code \(1\)\n\n---\n\nOne line each \(codebase_clip <id> for the text\):\n\n- src\/f1\.ts:1-2 • s1 • score: 0\.9 • id: 1/);
+  assert.match(out, /## Docs \(1\)[\s\S]*- src\/f2\.ts/);
+});
+
+test('a chunk with its own code fence gets a longer one', () => {
+  assert.equal(fenceFor('plain'), '```');
+  assert.equal(fenceFor('a\n```json\n{}\n```'), '````');
+  const out = renderSearchMarkdown({
+    query: 'q', count: 1, topK: 1, clipStoreSize: 1, detail: 'full',
+    hits: [md(1, 0.7, { language: 'markdown', content: '### H\n```json\n{}\n```' })],
+  });
+  assert.match(out, /````markdown\n### H\n```json\n\{\}\n```\n````/);
+});
+
+test('detail is validated and accepted by POST /search', () => {
+  assert.deepEqual(parseDetail(undefined), { ok: true, detail: 'hybrid' });
+  assert.deepEqual(parseDetail('brief'), { ok: true, detail: 'brief' });
+  assert.equal(parseDetail('terse').ok, false);
+  assert.equal(unknownFieldsError({ query: 'q', detail: 'brief' }), undefined);
+});
