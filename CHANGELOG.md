@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 - **A search page** at `GET /` on the HTTP server (`codesearch serve`, `http://127.0.0.1:7700/`),
   for searching by hand in a browser. Its header shows the collection, embedding model and
