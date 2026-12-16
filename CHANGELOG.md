@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-17
+
 ### Added
 - **The file watcher catches up when it starts.** `watch` and `serve:watch` run one incremental
   index once they are ready (held while git is busy, skipped with no branch tracked, deferred
