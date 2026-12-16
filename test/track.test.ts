@@ -137,7 +137,7 @@ test('untracked: file changes are not reindexed', async () => {
   await runIndexer({ store, embed: fakeEmbed().fn, quiet: true, lockHeld: true });
   const embed = fakeEmbed();
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   const original = fs.readFileSync(file(7), 'utf-8');
   try {
     fs.writeFileSync(file(7), doc('file 7', ' Edited.'));
@@ -151,6 +151,25 @@ test('untracked: file changes are not reindexed', async () => {
   }
 });
 
+test('untracked: no catch-up on start, and catchUp() says why', async () => {
+  reset();
+  const store = new FakeStore();
+  await runIndexer({ store, embed: fakeEmbed().fn, quiet: true, lockHeld: true });
+  const embed = fakeEmbed();
+  const runs: any[] = [];
+  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  try {
+    await sleep(TIMING.debounceMs + TIMING.gitSettleMs + 1000);
+    await w.idle();
+    assert.equal(runs.length, 0, 'nothing to catch up without a tracked branch');
+    const r = w.catchUp();
+    assert.equal(r.queued, false);
+    assert.match(r.reason ?? '', /no branch tracked/);
+  } finally {
+    await w.close();
+  }
+});
+
 test('tracked: switching off the branch and back makes 0 embed calls and deletes nothing', async () => {
   reset();
   const store = new FakeStore();
@@ -158,7 +177,7 @@ test('tracked: switching off the branch and back makes 0 embed calls and deletes
   const before = store.keys();
   const embed = fakeEmbed();
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   try {
     store.ops = [];
     git('checkout', '-q', 'other');
@@ -187,7 +206,7 @@ test('paused while HEAD is detached or git is mid-merge; caught up afterwards', 
   const store = new FakeStore();
   await runTrack({ branch: 'main', yes: true, store, embed: fakeEmbed().fn, log: quietLog, quiet: true });
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
   const mergeHead = path.join(root, '.git', 'MERGE_HEAD');
   const original = fs.readFileSync(file(9), 'utf-8');
   try {
@@ -223,7 +242,7 @@ test('tracking a branch while the watcher runs: it catches up; untrack stops rei
   const store = new FakeStore();
   const embed = fakeEmbed();
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   try {
     // In another process `track` would find the watcher's lock and leave the work to it; the
     // lock is re-entrant within one process, so the test asks track not to index.

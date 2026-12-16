@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The file watcher catches up when it starts.** `watch` and `serve:watch` run one incremental
+  index once they are ready (held while git is busy, skipped with no branch tracked, deferred
+  while paused), so files changed while no watcher ran are indexed without a separate
+  `codesearch index`, which the watcher's lock refuses. With nothing changed it embeds nothing.
+- **`POST /catch-up`** on the HTTP server of `serve:watch`: one more such run on request, without
+  stopping the watcher. `202` when queued; `409` with the reason when no branch is tracked,
+  indexing is paused, or the process has no watcher.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added

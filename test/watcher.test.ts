@@ -56,7 +56,7 @@ const TIMING = { debounceMs: 200, gitSettleMs: 1200, gitPollMs: 50 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test('the watcher holds the collection lock while it runs', async () => {
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: fakeEmbed().fn });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: fakeEmbed().fn });
   try {
     assert.equal(readLock(CONFIG.lockFile)?.command, 'codesearch watch');
   } finally {
@@ -68,7 +68,7 @@ test('the watcher holds the collection lock while it runs', async () => {
 test('switching to a branch and straight back gives one run that embeds 0 chunks', async () => {
   const embed = fakeEmbed();
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   try {
     git('checkout', '-q', 'other');
     await sleep(300); // events from the first switch arrive and debounce...
@@ -86,7 +86,7 @@ test('switching to a branch and straight back gives one run that embeds 0 chunks
 
 test('no run starts while .git/index.lock exists', async () => {
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
   const lock = path.join(root, '.git', 'index.lock');
   const file = path.join(root, 'docs', 'f20.md');
   const original = fs.readFileSync(file, 'utf-8');
@@ -110,7 +110,7 @@ test('no run starts while .git/index.lock exists', async () => {
 test('leaving the tracked branch during a long run stops it within one batch; the catch-up resumes without duplicates', async () => {
   const embed = fakeEmbed({ delayMs: 400 });
   const runs: any[] = [];
-  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   const originals = Array.from({ length: FILES }, (_, i) => fs.readFileSync(path.join(root, 'docs', `f${String(i).padStart(2, '0')}.md`), 'utf-8'));
   try {
     // Edit every file on main so the run spans several batches (60 chunks, 3 batches)...
@@ -139,5 +139,62 @@ test('leaving the tracked branch during a long run stops it within one batch; th
     await sleep(TIMING.debounceMs + TIMING.gitSettleMs + 500);
     await w.idle();
     await w.close();
+  }
+});
+
+test('catch-up on start: a file changed while no watcher ran is indexed once it starts', async () => {
+  const file = path.join(root, 'docs', 'f20.md');
+  const original = fs.readFileSync(file, 'utf-8');
+  // Changed while nothing watched (a pull before a reboot, say).
+  fs.writeFileSync(file, doc('file 20', ' Changed while no watcher ran.'));
+  const runs: any[] = [];
+  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
+  try {
+    await waitFor(() => runs.length >= 1, 10000, 'the catch-up run');
+    await w.idle();
+    assert.equal(runs.length, 1, 'one catch-up run, with no file event');
+    assert.equal(runs[0].filesIndexed, 1);
+    assert.deepEqual(store.keys(), await expectedKeys());
+  } finally {
+    await w.close();
+    fs.writeFileSync(file, original);
+    await runIndexer({ store, embed: fakeEmbed().fn, quiet: true });
+  }
+});
+
+test('catch-up on start with nothing changed embeds nothing', async () => {
+  const embed = fakeEmbed();
+  const runs: any[] = [];
+  const w = await startWatcher({ ...TIMING, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  try {
+    await waitFor(() => runs.length >= 1, 10000, 'the catch-up run');
+    await w.idle();
+    assert.equal(runs[0].filesIndexed, 0);
+    assert.equal(embed.calls(), 0);
+  } finally {
+    await w.close();
+  }
+});
+
+test('catchUp() queues one run under the lock the watcher holds', async () => {
+  const file = path.join(root, 'docs', 'f21.md');
+  const original = fs.readFileSync(file, 'utf-8');
+  const runs: any[] = [];
+  const w = await startWatcher({ ...TIMING, catchUpOnStart: false, quiet: true, store, embed: fakeEmbed().fn, onRun: (r) => runs.push(r) });
+  try {
+    // A change the watcher misses: stop watching the folder, so writing the file fires no event.
+    await w.watcher.unwatch(path.join(root, 'docs'));
+    fs.writeFileSync(file, doc('file 21', ' Missed by the watcher.'));
+    await sleep(TIMING.debounceMs + 500);
+    assert.equal(runs.length, 0, 'the change was not seen');
+    assert.deepEqual(w.catchUp(), { queued: true, branch: 'main' });
+    assert.equal(readLock()?.command, 'codesearch watch', 'the watcher still holds the lock');
+    await waitFor(() => runs.length >= 1, 10000, 'the requested run');
+    await w.idle();
+    assert.equal(runs[0].filesIndexed, 1);
+  } finally {
+    await w.close();
+    fs.writeFileSync(file, original);
+    await runIndexer({ store, embed: fakeEmbed().fn, quiet: true });
   }
 });

@@ -1,3 +1,4 @@
+import type { CatchUpResult } from './watcher.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'http';
 import fs from 'fs';
@@ -132,7 +133,12 @@ function sendWebFile(res: Response, name: string, type: string): void {
   res.send(fs.readFileSync(path.join(WEB_DIR, name)));
 }
 
-export function createApp(): Express {
+/** What a server started beside a file watcher (`serve:watch`) can ask of it. */
+export interface ServerHooks {
+  catchUp?: () => CatchUpResult;
+}
+
+export function createApp(hooks: ServerHooks = {}): Express {
   const app = express();
   app.use(hostGuard);
   app.use(express.json());
@@ -147,6 +153,17 @@ export function createApp(): Express {
       return;
     }
     sendWebFile(res, req.params.name, type);
+  });
+
+  // One incremental index run by the file watcher of this process, under the writer lock it
+  // holds: the way to catch up while it runs, since a separate `codesearch index` is refused.
+  app.post('/catch-up', (_req, res) => {
+    if (!hooks.catchUp) {
+      res.status(409).json({ success: false, error: 'no file watcher runs in this process: start it with `codesearch serve:watch`, or run `codesearch index`' });
+      return;
+    }
+    const result = hooks.catchUp();
+    res.status(result.queued ? 202 : 409).json(result.queued ? { success: true, data: result } : { success: false, error: result.reason, data: result });
   });
 
   app.get('/health', (_req, res) => {
@@ -598,12 +615,12 @@ export function listen(app: Express, port: number = CONFIG.searchPort, host: str
   });
 }
 
-export async function startServer(): Promise<void> {
+export async function startServer(hooks: ServerHooks = {}): Promise<void> {
   await ensureCollection();
   const stats = await getCollectionStats();
   console.log(`Collection has ${stats.count} chunks indexed.`);
 
-  const app = createApp();
+  const app = createApp(hooks);
   await listen(app);
   const shownHost = CONFIG.searchHost.includes(':') ? `[${CONFIG.searchHost}]` : CONFIG.searchHost;
   console.log(
@@ -617,6 +634,7 @@ export async function startServer(): Promise<void> {
   console.log(`  POST /clips  {ids:[..]}  — batch fetch (large batches)`);
   console.log(`  GET  /stats              — collection stats`);
   console.log(`  GET  /health             — health check`);
+  console.log(`  POST /catch-up           — one incremental index by this process's file watcher (serve:watch)`);
   console.log(`\n  Clip store: in-memory, FIFO evict @ ${10000} entries, ${READ_MAX_FILE_SIZE / 1024 / 1024} MB file cap, ${READ_MAX_RANGE} line range cap per call`);
   if (!['127.0.0.1', 'localhost', '::1'].includes(CONFIG.searchHost)) {
     console.log(`\n  Note: listening on ${CONFIG.searchHost}, not loopback only (searchHost / SEARCH_HOST).`);

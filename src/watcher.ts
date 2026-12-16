@@ -12,6 +12,12 @@
  * off the tracked branch (another branch, detached, or mid-rebase/merge/cherry-pick/revert/
  * bisect) it pauses, stopping a run in flight at its next batch; when HEAD comes back, or a
  * branch is newly tracked, it runs one incremental catch-up.
+ *
+ * Catch-up on start: once the watcher is ready it runs one incremental index, under the same
+ * rules (held while git is busy, skipped when no branch is tracked, deferred while paused).
+ * Files that changed while no watcher ran (a pull before a reboot, an index run at boot that
+ * failed) are picked up without a separate `codesearch index`, which the watcher's writer lock
+ * would refuse anyway. With nothing changed the run hashes nothing and embeds nothing.
  */
 import chokidar, { type FSWatcher } from 'chokidar';
 import fs from 'fs';
@@ -44,6 +50,8 @@ export interface WatcherOptions {
   quiet?: boolean;
   /** Called after every run (tests). */
   onRun?: (result: IndexResult) => void;
+  /** Run one incremental index once the watcher is ready. Default true. */
+  catchUpOnStart?: boolean;
 }
 
 export interface WatcherHandle {
@@ -52,6 +60,16 @@ export interface WatcherHandle {
   close(): Promise<void>;
   /** Resolves when no run is in flight or pending. */
   idle(): Promise<void>;
+  /** Ask for one incremental catch-up run, as on start. Says whether it was queued, and why not. */
+  catchUp(): CatchUpResult;
+}
+
+export interface CatchUpResult {
+  queued: boolean;
+  /** Why not, when not queued: no branch tracked, or why indexing is paused. */
+  reason?: string;
+  /** The tracked branch, when there is one. */
+  branch?: string;
 }
 
 function buildIgnoreMatcher() {
@@ -134,6 +152,8 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
   const releaseLock = acquireLock('codesearch watch');
 
   let rescanNeeded = false;
+  /** Why the next run happens, for its log line. */
+  let reason = 'Changes detected';
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | null = null;
   let closed = false;
@@ -221,7 +241,8 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
 
   const runOnce = async () => {
     const start = Date.now();
-    console.log('\n[watch] Changes detected -> running incremental reindex...');
+    console.log(`\n[watch] ${reason} -> running incremental reindex...`);
+    reason = 'Changes detected';
     const commit = headCommit(CONFIG.workspaceRoot);
     try {
       const result = await runIndexer({
@@ -288,8 +309,30 @@ export async function startWatcher(opts: WatcherOptions = {}): Promise<WatcherHa
 
   await ready;
 
+  if (opts.catchUpOnStart ?? true) {
+    const t = tracking();
+    if (t && !t.pause) {
+      reason = 'Catching up on start';
+      markDirty();
+    } else if (t) {
+      console.log(`[watch] Catch-up on start deferred: ${t.pause}.`);
+    }
+    // Untracked: nothing to catch up; describe() has already said why.
+  }
+
   return {
     watcher,
+    catchUp: () => {
+      if (closed) return { queued: false, reason: 'the watcher is stopping' };
+      const t = tracking();
+      if (!t) return { queued: false, reason: 'no branch tracked: run `codesearch track <branch>`' };
+      // Paused: the tracking poll already catches up when HEAD is back on the branch.
+      if (t.pause) return { queued: false, reason: `paused: ${t.pause}; it catches up when HEAD is back on ${t.branch}`, branch: t.branch };
+      reason = 'Catch-up requested';
+      console.log('[watch] Catch-up requested.');
+      markDirty();
+      return { queued: true, branch: t.branch };
+    },
     idle: () =>
       new Promise<void>((resolve) => {
         idleWaiters.push(resolve);

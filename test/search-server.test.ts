@@ -117,3 +117,31 @@ test('POST /search with no body is a 400, not a crash (Express 5 leaves req.body
 test('listen rejects when the port is taken instead of reporting success', async () => {
   await assert.rejects(listen(createApp(), port), /EADDRINUSE/);
 });
+
+test('POST /catch-up: 409 without a watcher; 202 when the watcher queues a run; 409 with its reason when not', async () => {
+  const none = await request({ method: 'POST', path: '/catch-up' });
+  assert.equal(none.status, 409);
+  assert.match(JSON.parse(none.body).error, /no file watcher runs in this process/);
+
+  let answer: { queued: boolean; reason?: string; branch?: string } = { queued: true, branch: 'DEV' };
+  let calls = 0;
+  const hooked = await listen(createApp({ catchUp: () => { calls++; return answer; } }), 0);
+  const url = `http://127.0.0.1:${(hooked.address() as AddressInfo).port}/catch-up`;
+  try {
+    const ok = await fetch(url, { method: 'POST' });
+    assert.equal(ok.status, 202);
+    assert.deepEqual(await ok.json(), { success: true, data: { queued: true, branch: 'DEV' } });
+
+    answer = { queued: false, reason: 'paused: HEAD is on master, not DEV', branch: 'DEV' };
+    const paused = await fetch(url, { method: 'POST' });
+    assert.equal(paused.status, 409);
+    assert.equal((await paused.json()).error, 'paused: HEAD is on master, not DEV');
+
+    const cross = await fetch(url, { method: 'POST', headers: { origin: 'https://evil.example' } });
+    assert.equal(cross.status, 403, 'a page on another site cannot trigger it');
+    assert.equal(calls, 2);
+  } finally {
+    hooked.closeAllConnections();
+    hooked.close();
+  }
+});
