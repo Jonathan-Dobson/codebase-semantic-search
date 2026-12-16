@@ -456,6 +456,14 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
     bisect in progress): the watcher pauses, stopping a run in flight at its next batch.
     When `HEAD` is back on the branch it runs one incremental catch-up. Nothing is deleted
     while it waits, and with the cache the catch-up embeds nothing it has seen.
+- **The watcher catches up when it starts, and on request.** Once it is ready, `watch` and
+  `serve:watch` run one incremental index, under the same rules: held while git is busy,
+  skipped with no branch tracked, deferred while paused. A file that changed while no watcher
+  ran (a pull before a reboot, an `index` at boot that failed) is picked up without a
+  separate `codesearch index`, which the watcher's lock would refuse anyway. With nothing
+  changed, the run reads only the ledger and file sizes and times, and embeds nothing.
+  While `serve:watch` runs, `POST /catch-up` asks its watcher for one more such run (see
+  "Other endpoints"): the way to catch up without stopping the watcher.
   - `codesearch index` refuses while `HEAD` is off the tracked branch (`--any-branch` overrides).
 
   The choice is per machine, not in `.codesearchrc.json`:
@@ -1103,6 +1111,18 @@ curl -s -X POST http://localhost:7700/read -H "Content-Type: application/json" \
 
 `GET /health` — liveness check. `GET /stats` — collection stats (chunk count, etc.).
 `GET /` — the search page (above).
+
+`POST /catch-up` (no body) — asks the file watcher running in the same process
+(`serve:watch`) for one incremental index run, under the writer lock it already holds. Use it
+when the index may have missed changes and you don't want to stop the watcher:
+
+| Answer | When |
+|---|---|
+| `202 {"success": true, "data": {"queued": true, "branch": "DEV"}}` | A run is queued. It still waits for git to settle, and a run already in flight stops at its next batch and rescans. |
+| `409`, `error` says why | No branch is tracked, or indexing is paused (`HEAD` off the tracked branch; it catches up when `HEAD` is back) |
+| `409`, "no file watcher runs in this process" | The server was started with `serve`, not `serve:watch`, or the watcher is still starting: run `codesearch index` instead |
+
+Like every POST, it is refused from a page on another origin.
 
 ## Project Layout
 

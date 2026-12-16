@@ -222,7 +222,7 @@ test('two branch switches more than 3 s apart: the second embeds nothing', async
   const embed = fakeEmbed({ vector: tagged() });
   const runs: any[] = [];
   // Default GIT_SETTLE_MS (3 s), so the switches below are more than 3 s apart.
-  const w = await startWatcher({ debounceMs: 200, gitPollMs: 50, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
+  const w = await startWatcher({ debounceMs: 200, gitPollMs: 50, catchUpOnStart: false, quiet: true, store, embed: embed.fn, onRun: (r) => runs.push(r) });
   // Track a branch the way a person does it, by hand, while the watcher holds the collection
   // (noIndex: in one process the lock is re-entrant, so leave the indexing to the watcher).
   const track = (branch: string) => runTrack({ branch, yes: true, noIndex: true, store, log: quietLog, quiet: true });
