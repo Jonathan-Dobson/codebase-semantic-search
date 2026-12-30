@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-30
+
 ### Fixed
 - **Upgrading from 0.4 or earlier could leave files out of a new collection for good.** The
   pre-0.5 `.search-index-state.json` was ignored only when the collection was empty. If the new
