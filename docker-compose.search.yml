@@ -26,7 +26,7 @@ services:
       retries: 3
 
   minio:
-    image: minio/minio:RELEASE.2024-01-01T16-36-33Z
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
     environment:
       MINIO_ROOT_USER: ${CODESEARCH_MINIO_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${CODESEARCH_MINIO_PASSWORD:-minioadmin}

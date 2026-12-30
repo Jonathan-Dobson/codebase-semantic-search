@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Upgrading from 0.4 or earlier could leave files out of a new collection for good.** The
+  pre-0.5 `.search-index-state.json` was ignored only when the collection was empty. If the new
+  collection already held something (another worktree had started it, say), every file the old
+  ledger listed as unchanged was skipped, though the collection had no chunks for it. That
+  ledger is now trusted only for files the collection holds, in `index`, `watch` and the
+  `codesearch track` estimate. If you upgraded this way, `codesearch status --verify` lists the
+  files as missing and `--fix` indexes them.
+- **The bundled Docker stack starts again on a new machine.** `minio/minio` is gone from Docker
+  Hub, so `docker-compose.search.yml` now uses `milvusdb/minio`, the copy Milvus's maintainers
+  publish (`RELEASE.2024-12-18T13-15-44Z`). Existing projects keep their old compose file until
+  that line is changed or the file is replaced.
+
 ## [0.13.0] - 2026-12-17
 
 ### Added

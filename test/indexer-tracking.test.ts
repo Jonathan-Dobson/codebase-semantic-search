@@ -206,6 +206,32 @@ test('the pre-0.5 ledger is read once as a migration and never written', async (
   assert.ok(Object.values(ledger.files).every((r: any) => /^[0-9a-f]{64}$/.test(r.hash)), 'every migrated record gained a content hash');
 });
 
+/** A pre-0.5 ledger that lists every file, as left behind by an old collection. */
+async function writeLegacyLedger() {
+  const fileHashes = Object.fromEntries((await walkFiles()).map((f) => [f.relativePath, f.lastModified]));
+  fs.writeFileSync(CONFIG.legacyStateFile, JSON.stringify({ lastIndexedAt: 'x', fileHashes }));
+}
+
+// The ledger described the old collection, but the new one already held some files (another
+// worktree had started it), so it wasn't "empty" and every other file was skipped for good.
+for (const withHash of [true, false]) {
+  test(`a pre-0.5 ledger does not hide files a part-filled collection lacks (file_hash: ${withHash})`, async () => {
+    resetLedger();
+    const store = new FakeStore();
+    store.withHash = withHash;
+    await index(store);
+    const kept = ['docs/f00.md', 'docs/f01.md'];
+    await store.deleteFiles((await walkFiles()).map((f) => f.relativePath).filter((p) => !kept.includes(p)));
+    fs.rmSync(CONFIG.stateFile);
+    await writeLegacyLedger();
+
+    const run = await index(store);
+    assert.deepEqual(store.keys(), await expectedKeys(), 'every file is in the collection');
+    assert.equal(run.result.filesIndexed, FILES - kept.length, 'and only the missing ones were embedded');
+    assert.equal((await index(store)).embedded, 0);
+  });
+}
+
 test('a ledger for an empty collection is ignored (new collection beside an old ledger)', async () => {
   resetLedger();
   await index(new FakeStore());

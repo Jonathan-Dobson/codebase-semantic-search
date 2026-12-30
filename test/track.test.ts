@@ -131,6 +131,21 @@ test('track --yes indexes the branch and records the commit the collection refle
   assert.equal(est.embedsNeeded, 4);
 });
 
+test('the estimate does not trust a pre-0.5 ledger for files the collection lacks', async () => {
+  reset();
+  const store = new FakeStore();
+  await runIndexer({ store, embed: fakeEmbed().fn, quiet: true, lockHeld: true });
+  const files = await walkFiles();
+  await store.deleteFiles(files.slice(2).map((f) => f.relativePath));
+  fs.rmSync(CONFIG.stateFile);
+  fs.writeFileSync(CONFIG.legacyStateFile, JSON.stringify({ fileHashes: Object.fromEntries(files.map((f) => [f.relativePath, f.lastModified])) }));
+  try {
+    assert.equal((await estimateTrack('main', { store })).filesToIndex, FILES - 2);
+  } finally {
+    fs.rmSync(CONFIG.legacyStateFile);
+  }
+});
+
 test('untracked: file changes are not reindexed', async () => {
   reset();
   const store = new FakeStore();

@@ -34,7 +34,7 @@ runs; the collection is the real record, and a lost ledger is rebuilt from the c
 
 **Legacy ledger.** The pre-0.5 `.search-index-state.json`, shared by every collection and
 holding only mtimes. Read once as a migration when the per-collection ledger doesn't exist
-yet; never written.
+yet, and trusted only for files the collection already holds; never written.
 
 **Content hash.** A SHA-256 fingerprint of a file's text. Two files with the same text have
 the same hash, whatever their timestamps. It is how the indexer tells a real edit from a
@@ -222,6 +222,7 @@ services it needs, etcd and MinIO.
 where their data is). Reachable only from the other containers.
 
 **MinIO.** A storage server that speaks Amazon S3's protocol. Milvus keeps its data files in it.
+The image is `milvusdb/minio`, published by Milvus's maintainers; `minio/minio` is gone from Docker Hub.
 Its username and password default to `minioadmin`; `CODESEARCH_MINIO_USER` and
 `CODESEARCH_MINIO_PASSWORD` change them for both MinIO and Milvus.
 

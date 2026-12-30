@@ -204,12 +204,14 @@ async function indexWith(opts: IndexOptions, cache: EmbedCache | null): Promise<
   result.filesScanned = allFiles.length;
 
   let state: IndexState;
+  let legacy = false;
   if (full) {
     state = emptyState();
   } else {
     const loaded = loadIndexState();
     state = loaded.state;
-    if (loaded.source === 'legacy') {
+    legacy = loaded.source === 'legacy';
+    if (legacy) {
       log('  Migrating the pre-0.5 ledger (.search-index-state.json) to ' + path.basename(CONFIG.stateFile));
     }
   }
@@ -225,6 +227,8 @@ async function indexWith(opts: IndexOptions, cache: EmbedCache | null): Promise<
     if (!full && Object.keys(state.files).length > 0 && (await store.count()) === 0) {
       log('  The collection is empty, so the ledger is out of date: indexing everything.');
       state = emptyState();
+    } else if (legacy) {
+      state = await reconcileLegacyLedger(store, state);
     } else if (!full && Object.keys(state.files).length === 0) {
       // No ledger (deleted, corrupt, or a new worktree's first run): the collection says what's
       // indexed. Each file is then hashed once and matched against its rows' hash.
@@ -406,4 +410,17 @@ export async function ledgerFromCollection(store: IndexStore): Promise<IndexStat
     if (hashes.length === 1 && hashes[0]) state.files[p] = { hash: hashes[0], mtimeMs: -1, size: -1 };
   }
   return state;
+}
+
+/**
+ * The pre-0.5 ledger was shared by every collection, so it may describe another one. Trusting it
+ * for a collection that is only part-filled would skip, for good, every file it lists that this
+ * collection lacks. Rows with file hashes say what is indexed, so they replace it; without
+ * hashes, only its records of files that have rows are kept.
+ */
+export async function reconcileLegacyLedger(store: IndexStore, state: IndexState): Promise<IndexState> {
+  const rebuilt = await ledgerFromCollection(store);
+  if (rebuilt) return rebuilt;
+  const records = await store.fileRecords();
+  return { ...state, files: Object.fromEntries(Object.entries(state.files).filter(([p]) => records.has(p))) };
 }
