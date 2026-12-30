@@ -17,7 +17,7 @@ import { findGitDir, currentBranch, operationInProgress, headCommit, branchCommi
 import { walkFiles, loadIndexState, getChangedFiles, hashContent, makeFileFilter, fileEntry, type FileEntry } from './walker.js';
 import { chunkFile } from './chunker.js';
 import { openEmbedCache, type EmbedCache } from './embed-cache.js';
-import { runIndexer, milvusStore, type IndexStore, type EmbedFn, type IndexResult } from './indexer.js';
+import { runIndexer, milvusStore, reconcileLegacyLedger, type IndexStore, type EmbedFn, type IndexResult } from './indexer.js';
 import { LockHeldError } from './lock.js';
 
 export interface TrackState {
@@ -111,9 +111,11 @@ export async function estimateTrack(branch: string, opts: { store?: IndexStore; 
   const gitDir = findGitDir(root);
   const onBranch = !!gitDir && currentBranch(gitDir) === branch;
 
-  let { state } = loadIndexState();
+  let { state, source } = loadIndexState();
   if (Object.keys(state.files).length > 0 && (await store.count().catch(() => 0)) === 0) {
     state = { ...state, files: {} }; // an empty collection: the ledger is out of date
+  } else if (source === 'legacy') {
+    state = await reconcileLegacyLedger(store, state);
   }
 
   // The branch's files and their contents: [entry, text] for each file that needs indexing.

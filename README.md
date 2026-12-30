@@ -491,8 +491,9 @@ Words used here are defined in [docs/GLOSSARY.md](docs/GLOSSARY.md).
   keeps. Search is empty while the rebuild runs. Until then, `--verify` compares paths only and
   a lost ledger means a full re-index.
 - **Upgrading from 0.4 or earlier:** the first run reads the old `.search-index-state.json`
-  once and writes the new per-collection file. The old file is left as it is. A ledger whose
-  collection is empty is ignored, so a new collection is always fully indexed.
+  once and writes the new per-collection file. The old file is left as it is. It may describe
+  another collection, so it is trusted only for files this collection already holds, and a
+  ledger whose collection is empty is ignored: a new collection is always fully indexed.
 
 ### Embedding model and prefixes
 
